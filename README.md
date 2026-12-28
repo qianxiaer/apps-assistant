@@ -78,3 +78,11 @@ npm run release -- -Version 0.2.0 -NoPush
 - 更新清单固定为免令牌 HTTPS 地址：`https://git.askzhao.site/dl/personal/apps-assistant/latest.json`
 - URL 白名单仅允许 `https://git.askzhao.site:443/dl/personal/apps-assistant/`（含每一跳重定向校验），无 userinfo、禁止 `..` 路径穿越
 - 严格按 SemVer 只升不降；强制核对 `SHA256SUMS.txt` 与 Windows PE / `VS_FIXEDFILEINFO` 版本资源通过后才执行替换或拉起安装程序
+
+## 迁移说明（2026-12-28）
+
+本仓库由自建 Gitea 迁移至 GitHub，仅迁移了文本文件快照：
+
+- **二进制图标待补**：`src-tauri/icons/` 下图标尚未迁移，补齐前 Tauri 打包会因缺图标失败。
+- **CI / 发版仍在 Gitea**：`.gitea/workflows` 在 GitHub 上不生效，自动发版与客户端更新源（`git.askzhao.site`）尚未切换，迁移完成前请勿停用 Gitea 侧链路。
+- 原 git 历史保留在 Gitea 备份中。
