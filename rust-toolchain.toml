@@ -1,0 +1,6 @@
+# 工具链锁定：只锁 channel 为 stable（不锁具体版本号，避免本地/CI 没有某个
+# 精确版本时被迫下载、甚至装不上），并声明本项目唯一的目标平台。
+# rustup 会在仓库目录（含 src-tauri 子目录）自动按此文件选工具链并补齐 target。
+[toolchain]
+channel = "stable"
+targets = ["x86_64-pc-windows-msvc"]
