@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
+  CheckSquare,
   Clock,
+  Copy,
   FolderGit2,
   FolderOpen,
   FolderPlus,
@@ -23,6 +25,7 @@ import type {
   ProjectScanReport,
 } from "../types";
 import { formatBytes } from "../utils";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 interface ProjectCleanerViewProps {
   active: boolean;
@@ -52,6 +55,9 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
   const [sortBy, setSortBy] = useState<SortBy>("size");
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
   const [confirmSingleId, setConfirmSingleId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ item: ProjectItem; x: number; y: number } | null>(
+    null,
+  );
 
   const scanSeqRef = useRef(0);
   const loadScan = useCallback(async () => {
@@ -112,15 +118,66 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
     [selectedItems],
   );
 
-  const toggleSelect = (item: ProjectItem) => {
-    if (item.locked || deleting) return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(item.id)) next.delete(item.id);
-      else next.add(item.id);
-      return next;
-    });
-  };
+  const toggleSelect = useCallback(
+    (item: ProjectItem) => {
+      if (item.locked || deleting) return;
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+    },
+    [deleting],
+  );
+
+  const menuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!menuState) return [];
+    const item = menuState.item;
+    const isChecked = selectedIds.has(item.id);
+    const copyPath = async () => {
+      try {
+        await navigator.clipboard.writeText(item.path);
+        onToast("已复制项目路径");
+      } catch {
+        onToast("复制路径失败");
+      }
+    };
+
+    return [
+      {
+        id: "toggle",
+        label: isChecked ? "取消勾选" : "勾选此项目",
+        icon: <CheckSquare size={14} />,
+        disabled: item.locked || deleting,
+        onSelect: () => toggleSelect(item),
+      },
+      {
+        id: "open-dir",
+        label: "打开项目目录",
+        icon: <FolderOpen size={14} />,
+        onSelect: () => {
+          void api.openInExplorer(item.path).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "copy-path",
+        label: "复制项目路径",
+        icon: <Copy size={14} />,
+        onSelect: () => void copyPath(),
+      },
+      { type: "separator", id: "sep-1" },
+      {
+        id: "delete",
+        label: "删除此项目",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        disabled: item.locked || deleting,
+        onSelect: () =>
+          setConfirmSingleId((cur) => (cur === item.id ? null : item.id)),
+      },
+    ];
+  }, [menuState, selectedIds, deleting, toggleSelect, onToast]);
 
   const selectAllVisible = () => {
     const next = new Set(selectedIds);
@@ -193,7 +250,12 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
   };
 
   return (
-    <div className="page-scroll">
+    <div
+      className="page-scroll"
+      onScroll={() => {
+        if (menuState) setMenuState(null);
+      }}
+    >
       <div className="page-header">
         <div>
           <h1 className="page-title">搁置项目清理</h1>
@@ -273,6 +335,7 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
               {formatBytes(selectedTotalBytes)}
             </strong>
           </span>
+          <span className="hint-inline">右键点击项目可打开目录、复制路径或单独删除</span>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -445,7 +508,11 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
             return (
               <div
                 key={item.id}
-                className={`card cm-row ${checked ? "proj-row-selected" : ""}`}
+                className={`card cm-row cm-row-interactive ${checked ? "proj-row-selected" : ""}`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuState({ item, x: e.clientX, y: e.clientY });
+                }}
               >
                 <div className="cm-row-main">
                   <input
@@ -508,28 +575,6 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
                       {item.path}
                     </div>
                   </div>
-
-                  <div className="cm-row-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() =>
-                        void api.openInExplorer(item.path).catch((e) => onToast(String(e)))
-                      }
-                    >
-                      <FolderOpen size={12} /> 打开目录
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost-danger"
-                      disabled={item.locked || deleting}
-                      onClick={() =>
-                        setConfirmSingleId(confirmingSingle ? null : item.id)
-                      }
-                    >
-                      <Trash2 size={12} /> 删除
-                    </button>
-                  </div>
                 </div>
 
                 {confirmingSingle && (
@@ -567,6 +612,20 @@ export function ProjectCleanerView({ active, onToast }: ProjectCleanerViewProps)
             );
           })}
         </div>
+      )}
+
+      {menuState && (
+        <ContextMenu
+          header={
+            menuState.item.versionTag
+              ? `${menuState.item.name} (${menuState.item.versionTag})`
+              : menuState.item.name
+          }
+          x={menuState.x}
+          y={menuState.y}
+          items={menuItems}
+          onClose={() => setMenuState(null)}
+        />
       )}
     </div>
   );

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
+  Copy,
   FolderOpen,
   HardDrive,
   History,
@@ -11,12 +13,14 @@ import {
   RefreshCw,
   Settings,
   ShieldCheck,
+  ShieldPlus,
   Sparkles,
   Stethoscope,
   Trash2,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type {
   DiskCleanerConfig,
   DiskCleanMode,
@@ -156,6 +160,12 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
   const [config, setConfig] = useState<DiskCleanerConfig | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiskDiagnosticsReport | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+
+  const [menuState, setMenuState] = useState<
+    | { kind: "scanItem"; item: DiskScanItem; x: number; y: number }
+    | { kind: "pathOnly"; title: string; path: string; x: number; y: number }
+    | null
+  >(null);
 
   const scanProgressThrottle = useMemo(
     () =>
@@ -357,6 +367,120 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
     }
   };
 
+  const addToWhitelist = useCallback(
+    async (item: DiskScanItem) => {
+      try {
+        const curCfg = config ?? (await api.diskGetConfig());
+        const normTarget = item.path.trim().toLowerCase();
+        const exists = curCfg.exclude_paths.some(
+          (p) => p.trim().toLowerCase() === normTarget,
+        );
+        if (!exists) {
+          const updated = await api.diskUpdateConfig({
+            ...curCfg,
+            exclude_paths: [...curCfg.exclude_paths, item.path],
+          });
+          setConfig(updated);
+        }
+        setSelectedIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+        setReport((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    locked: true,
+                    default_selected: false,
+                    lock_reason: "命中自定义白名单排除路径",
+                    badges: it.badges.includes("白名单保护")
+                      ? it.badges
+                      : [...it.badges, "白名单保护"],
+                  }
+                : it,
+            ),
+          };
+        });
+        onToast("已加入白名单保护，后续清理将自动跳过");
+      } catch (e) {
+        onToast(`加入白名单失败：${String(e)}`);
+      }
+    },
+    [config, onToast],
+  );
+
+  const diskMenuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!menuState) return [];
+    const targetPath = menuState.kind === "scanItem" ? menuState.item.path : menuState.path;
+    const copyPath = async () => {
+      try {
+        await navigator.clipboard.writeText(targetPath);
+        onToast("已复制路径");
+      } catch {
+        onToast("复制路径失败");
+      }
+    };
+
+    if (menuState.kind === "pathOnly") {
+      return [
+        {
+          id: "open-dir",
+          label: "打开所在目录",
+          icon: <FolderOpen size={14} />,
+          onSelect: () => {
+            void api.openInExplorer(targetPath).catch((e) => onToast(String(e)));
+          },
+        },
+        {
+          id: "copy-path",
+          label: "复制路径",
+          icon: <Copy size={14} />,
+          onSelect: () => void copyPath(),
+        },
+      ];
+    }
+
+    const item = menuState.item;
+    const isChecked = !item.locked && selectedIds.has(item.id);
+    return [
+      {
+        id: "toggle",
+        label: isChecked ? "取消勾选" : "勾选此项",
+        icon: <CheckSquare size={14} />,
+        disabled: item.locked,
+        onSelect: () => toggleItem(item),
+      },
+      {
+        id: "open-dir",
+        label: "打开所在目录",
+        icon: <FolderOpen size={14} />,
+        onSelect: () => {
+          void api.openInExplorer(item.path).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "copy-path",
+        label: "复制路径",
+        icon: <Copy size={14} />,
+        onSelect: () => void copyPath(),
+      },
+      { type: "separator", id: "sep-1" },
+      {
+        id: "whitelist",
+        label: "加入白名单排除路径",
+        icon: <ShieldPlus size={14} />,
+        disabled: item.badges.includes("白名单保护"),
+        onSelect: () => void addToWhitelist(item),
+      },
+    ];
+  }, [menuState, selectedIds, toggleItem, addToWhitelist, onToast]);
+
   const cDrive = report?.c_drive ?? null;
   const usedPct =
     cDrive && cDrive.total_bytes > 0
@@ -399,7 +523,12 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
       </header>
 
       {subTab === "scan" && (
-        <div className="page-scroll">
+        <div
+          className="page-scroll"
+          onScroll={() => {
+            if (menuState) setMenuState(null);
+          }}
+        >
           <section className="card disk-header-card">
             <div className="disk-header-main">
               <HardDrive size={20} />
@@ -498,6 +627,7 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
                   </button>
                 </div>
               </div>
+              <div className="hint-inline">右键点击扫描条目可打开目录、复制路径或加入白名单</div>
 
               {sections.length === 0 && (
                 <div className="empty-state">
@@ -529,7 +659,14 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
                   </button>
                   {!collapsed.has(sec.key) &&
                     sec.items.map((item) => (
-                      <div key={item.id} className={`disk-item ${item.locked ? "locked" : ""}`}>
+                      <div
+                        key={item.id}
+                        className={`disk-item disk-item-interactive ${item.locked ? "locked" : ""}`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setMenuState({ kind: "scanItem", item, x: e.clientX, y: e.clientY });
+                        }}
+                      >
                         <input
                           type="checkbox"
                           checked={!item.locked && selectedIds.has(item.id)}
@@ -563,16 +700,6 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
                           {formatBytes(item.size_bytes)}
                           <span className="disk-muted">{item.file_count} 个文件</span>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-icon"
-                          title="在资源管理器中打开"
-                          onClick={() =>
-                            api.openInExplorer(item.path).catch((e) => onToast(String(e)))
-                          }
-                        >
-                          <FolderOpen size={13} />
-                        </button>
                       </div>
                     ))}
                 </section>
@@ -583,7 +710,12 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
       )}
 
       {subTab === "diagnostics" && (
-        <div className="page-scroll">
+        <div
+          className="page-scroll"
+          onScroll={() => {
+            if (menuState) setMenuState(null);
+          }}
+        >
           <div className="disk-toolbar">
             <span className="disk-muted">只读体检：磁盘水位、环境变量建议、大目录雷达，不删任何东西。</span>
             <button
@@ -637,7 +769,20 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
                 <div className="disk-section-title">大目录雷达</div>
                 {diagnostics.large_dirs.length === 0 && <p className="disk-muted">没有发现异常大目录</p>}
                 {diagnostics.large_dirs.map((dir) => (
-                  <div key={dir.path} className="disk-item">
+                  <div
+                    key={dir.path}
+                    className="disk-item disk-item-interactive"
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMenuState({
+                        kind: "pathOnly",
+                        title: dir.name,
+                        path: dir.path,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
+                  >
                     <div className="disk-item-main">
                       <div className="disk-item-title">{dir.name}</div>
                       <div className="disk-item-path" title={dir.path}>
@@ -655,7 +800,12 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
       )}
 
       {subTab === "history" && (
-        <div className="page-scroll">
+        <div
+          className="page-scroll"
+          onScroll={() => {
+            if (menuState) setMenuState(null);
+          }}
+        >
           <div className="disk-toolbar">
             <span className="disk-muted">
               <History size={13} /> 共 {history.length} 次清理记录
@@ -703,7 +853,20 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
                 </span>
               </div>
               {entry.items.map((it) => (
-                <div key={it.id} className="disk-item">
+                <div
+                  key={it.id}
+                  className="disk-item disk-item-interactive"
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenuState({
+                      kind: "pathOnly",
+                      title: it.title,
+                      path: it.path,
+                      x: e.clientX,
+                      y: e.clientY,
+                    });
+                  }}
+                >
                   <div className="disk-item-main">
                     <div className="disk-item-title">{it.title}</div>
                     <div className="disk-item-path" title={it.path}>
@@ -967,6 +1130,16 @@ export function DiskCleanerView({ onToast }: { onToast: (msg: string) => void })
             </div>
           </div>
         </div>
+      )}
+
+      {menuState && (
+        <ContextMenu
+          header={menuState.kind === "scanItem" ? menuState.item.title : menuState.title}
+          x={menuState.x}
+          y={menuState.y}
+          items={diskMenuItems}
+          onClose={() => setMenuState(null)}
+        />
       )}
     </div>
   );

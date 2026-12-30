@@ -8,7 +8,6 @@ import {
   Layers,
   Loader2,
   Moon,
-  MousePointerClick,
   Package,
   RefreshCw,
   Search,
@@ -41,9 +40,6 @@ const UninstallWizardDialog = lazy(() =>
 );
 const VaultHistoryView = lazy(() =>
   import("./components/VaultHistoryView").then((m) => ({ default: m.VaultHistoryView })),
-);
-const ContextMenuView = lazy(() =>
-  import("./components/ContextMenuView").then((m) => ({ default: m.ContextMenuView })),
 );
 const ProjectCleanerView = lazy(() =>
   import("./components/ProjectCleanerView").then((m) => ({ default: m.ProjectCleanerView })),
@@ -88,7 +84,7 @@ class PaneErrorBoundary extends Component<
   }
 }
 
-type NavTab = "apps" | "shredder" | "batch" | "vault" | "disk" | "projects" | "contextMenu";
+type NavTab = "apps" | "shredder" | "batch" | "vault" | "disk" | "projects";
 type SourceFilter = "all" | "win32" | "store";
 type CategoryFilter = "all" | AppCategory;
 
@@ -474,7 +470,7 @@ export default function App() {
           </div>
           <div>
             <div className="brand-title">软件管家</div>
-            <div className="brand-sub">卸载 · 残留 · 右键 · 清理</div>
+            <div className="brand-sub">卸载 · 残留 · 项目 · 清理</div>
           </div>
         </div>
 
@@ -538,16 +534,6 @@ export default function App() {
           >
             <span className="nav-item-left">
               <FolderX size={16} /> 项目清理
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${tab === "contextMenu" ? "active" : ""}`}
-            onClick={() => switchTab("contextMenu")}
-          >
-            <span className="nav-item-left">
-              <MousePointerClick size={16} /> 右键菜单
             </span>
           </button>
         </nav>
@@ -718,6 +704,7 @@ export default function App() {
                       显示 <strong>{filteredApps.length}</strong> / {apps.length} 款软件
                     </span>
                     <span>预计占用（逻辑大小）：{formatBytes(totalSize)}</span>
+                    <span className="hint-inline">右键点击软件行查看更多操作</span>
                   </div>
                   <span>隔离区：{formatBytes(privilege.vaultTotalBytes)}</span>
                 </div>
@@ -795,6 +782,9 @@ export default function App() {
               setBatchResults({});
             }}
             onOpenScanAfter={handleScanOnly}
+            onUninstall={handleUninstall}
+            onForceDelete={handleForceDelete}
+            onToast={showToast}
           /></Suspense></PaneErrorBoundary>
           </div>
         )}
@@ -822,19 +812,6 @@ export default function App() {
             /></Suspense></PaneErrorBoundary>
           </div>
         )}
-
-        {visitedTabs.has("contextMenu") && (
-          <div className="tab-pane" hidden={tab !== "contextMenu"}>
-            <PaneErrorBoundary><Suspense fallback={<div className="empty-state"><Loader2 size={28} className="spin" /></div>}><ContextMenuView
-              active={tab === "contextMenu"}
-              isElevated={privilege.isElevated}
-              onRelaunchAsAdmin={() =>
-                api.relaunchAsAdmin().catch((e) => showToast(String(e)))
-              }
-              onToast={showToast}
-            /></Suspense></PaneErrorBoundary>
-          </div>
-        )}
       </main>
 
       {wizardOpen && (
@@ -851,6 +828,7 @@ export default function App() {
           if (needsRefresh) void loadApps();
         }}
         onOpenVault={() => switchTab("vault")}
+        onToast={showToast}
       />
       </Suspense>
       </PaneErrorBoundary>

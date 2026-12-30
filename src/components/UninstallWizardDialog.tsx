@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
   CheckCircle2,
+  CheckSquare,
+  Copy,
+  ExternalLink,
   FolderOpen,
   History,
   Loader2,
@@ -11,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 import type {
   CleanupAction,
   CleanupReport,
@@ -39,6 +43,7 @@ interface UninstallWizardDialogProps {
   onClose: () => void;
   onCompleted: (needsRefresh: boolean) => void;
   onOpenVault: () => void;
+  onToast?: (msg: string) => void;
 }
 
 export function UninstallWizardDialog({
@@ -49,6 +54,7 @@ export function UninstallWizardDialog({
   onClose,
   onCompleted,
   onOpenVault,
+  onToast,
 }: UninstallWizardDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [phase, setPhase] = useState<WizardPhase>("confirm");
@@ -73,6 +79,11 @@ export function UninstallWizardDialog({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const scanSeqRef = useRef(0);
+  const [leftoverMenu, setLeftoverMenu] = useState<{
+    item: LeftoverItem;
+    x: number;
+    y: number;
+  } | null>(null);
 
   // Sync native <dialog> showModal / close
   useEffect(() => {
@@ -243,14 +254,74 @@ export function UninstallWizardDialog({
   }, [selectedItems]);
   const needsSecondConfirm = cleanupAction === "permanentDelete" || terminateLocks;
 
-  const toggleItem = (id: string) => {
+  const toggleItem = useCallback((id: string) => {
     setCheckedLeftoverIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
+
+  const leftoverMenuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!leftoverMenu) return [];
+    const item = leftoverMenu.item;
+    const isChecked = checkedLeftoverIds.has(item.id);
+    const isReg =
+      item.kind === "registryKey" ||
+      item.kind === "registryValue" ||
+      item.kind === "startupEntry";
+    const isFs =
+      item.kind === "directory" ||
+      item.kind === "file" ||
+      item.kind === "shortcut";
+    const copyPath = async () => {
+      const fullText = item.registryValueName
+        ? `${item.path}\\${item.registryValueName}`
+        : item.path;
+      try {
+        await navigator.clipboard.writeText(fullText);
+        onToast?.("已复制路径");
+      } catch {
+        onToast?.("复制路径失败");
+      }
+    };
+
+    const entries: ContextMenuEntry[] = [
+      {
+        id: "toggle",
+        label: isChecked ? "取消勾选" : "勾选此项",
+        icon: <CheckSquare size={14} />,
+        onSelect: () => toggleItem(item.id),
+      },
+    ];
+    if (isReg) {
+      entries.push({
+        id: "regedit",
+        label: "在注册表编辑器中定位",
+        icon: <ExternalLink size={14} />,
+        onSelect: () => {
+          void api.openInRegedit(item.path).catch((e) => onToast?.(String(e)));
+        },
+      });
+    } else if (isFs) {
+      entries.push({
+        id: "explorer",
+        label: "在资源管理器中查看",
+        icon: <FolderOpen size={14} />,
+        onSelect: () => {
+          void api.openInExplorer(item.path).catch((e) => onToast?.(String(e)));
+        },
+      });
+    }
+    entries.push({
+      id: "copy-path",
+      label: "复制路径",
+      icon: <Copy size={14} />,
+      onSelect: () => void copyPath(),
+    });
+    return entries;
+  }, [leftoverMenu, checkedLeftoverIds, toggleItem, onToast]);
 
   const handleDialogClose = () => {
     const dlg = dialogRef.current;
@@ -490,6 +561,9 @@ export function UninstallWizardDialog({
                     共发现 <strong>{leftovers.length}</strong> 项残留 · 已勾选{" "}
                     <strong>{checkedLeftoverIds.size}</strong> 项（约{" "}
                     <strong>{formatBytes(selectedBytes)}</strong>）
+                    <span className="hint-inline" style={{ marginLeft: 8 }}>
+                      右键单条可定位或复制路径
+                    </span>
                   </div>
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
@@ -520,7 +594,12 @@ export function UninstallWizardDialog({
                   </div>
                 </div>
 
-                <div className="leftover-list">
+                <div
+                  className="leftover-list"
+                  onScroll={() => {
+                    if (leftoverMenu) setLeftoverMenu(null);
+                  }}
+                >
                   {leftovers.map((item) => {
                     const checked = checkedLeftoverIds.has(item.id);
                     return (
@@ -528,6 +607,10 @@ export function UninstallWizardDialog({
                         key={item.id}
                         className={`leftover-row ${checked ? "checked" : ""}`}
                         style={{ cursor: "pointer" }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setLeftoverMenu({ item, x: e.clientX, y: e.clientY });
+                        }}
                       >
                         <input
                           type="checkbox"
@@ -881,6 +964,16 @@ export function UninstallWizardDialog({
           )}
         </div>
       </div>
+
+      {leftoverMenu && (
+        <ContextMenu
+          header={kindLabel[leftoverMenu.item.kind]}
+          x={leftoverMenu.x}
+          y={leftoverMenu.y}
+          items={leftoverMenuItems}
+          onClose={() => setLeftoverMenu(null)}
+        />
+      )}
     </dialog>
   );
 }

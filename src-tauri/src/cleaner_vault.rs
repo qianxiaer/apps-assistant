@@ -53,7 +53,10 @@ fn load_history_locked(vault_root: &Path) -> Result<Vec<HistoryRecord>, String> 
 
 pub fn load_history(vault_root: &Path) -> Result<Vec<HistoryRecord>, String> {
     let _guard = lock_history();
-    load_history_locked(vault_root)
+    Ok(load_history_locked(vault_root)?
+        .into_iter()
+        .filter(|r| !r.purged)
+        .collect())
 }
 
 fn save_history(vault_root: &Path, records: &[HistoryRecord]) -> Result<(), String> {
@@ -1074,7 +1077,7 @@ pub fn purge_vault_entry_with_root(history_id: &str, vault_root: &Path) -> Resul
         remove_fs_path_allow_protected(&r_dir)
             .map_err(|e| format!("清空注册表备份失败: {e}"))?;
     }
-    history[idx].purged = true;
+    history.remove(idx);
     save_history(vault_root, &history)?;
     Ok(())
 }
@@ -1134,8 +1137,49 @@ mod tests {
 
         purge_vault_entry_with_root(&report.history_id, &vault_root).unwrap();
         let history_after = load_history(&vault_root).unwrap();
-        assert!(history_after[0].purged);
+        assert!(history_after.is_empty());
 
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn load_history_filters_legacy_purged_records() {
+        let sandbox = std::env::temp_dir().join(format!("apps_assistant_legacy_purge_{}", Uuid::new_v4()));
+        fs::create_dir_all(&sandbox).unwrap();
+        let records = vec![
+            HistoryRecord {
+                id: "purged-1".to_string(),
+                timestamp: "2026-12-23 16:17:48".to_string(),
+                app_name: "LegacyPurged".to_string(),
+                app_source: AppSource::Win32,
+                uninstall_mode: UninstallMode::Normal,
+                action: CleanupAction::Quarantine,
+                total_freed_bytes: 100,
+                restored: false,
+                purged: true,
+                quarantine_dir: String::new(),
+                reg_backup_dir: String::new(),
+                outcomes: Vec::new(),
+            },
+            HistoryRecord {
+                id: "active-1".to_string(),
+                timestamp: "2026-12-24 10:00:00".to_string(),
+                app_name: "ActiveRecord".to_string(),
+                app_source: AppSource::Win32,
+                uninstall_mode: UninstallMode::Normal,
+                action: CleanupAction::Quarantine,
+                total_freed_bytes: 200,
+                restored: false,
+                purged: false,
+                quarantine_dir: String::new(),
+                reg_backup_dir: String::new(),
+                outcomes: Vec::new(),
+            },
+        ];
+        save_history(&sandbox, &records).unwrap();
+        let loaded = load_history(&sandbox).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "active-1");
         let _ = fs::remove_dir_all(&sandbox);
     }
 

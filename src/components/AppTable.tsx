@@ -5,14 +5,19 @@ import {
   ArrowUpDown,
   ChevronDown,
   ChevronRight,
+  Copy,
+  ExternalLink,
   Flame,
-  MoreVertical,
+  FolderOpen,
+  Layers,
   Search,
   Trash2,
+  Zap,
 } from "lucide-react";
+import { api } from "../api";
 import type { AppCategory, InstalledApp } from "../types";
 import { avatarColor, categoryLabel, categoryOrder, formatBytes, sourceLabel } from "../utils";
-import { AppContextMenu, type AppContextMenuState } from "./AppContextMenu";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 type SortKey = "name" | "category" | "source" | "size";
 type SortDir = "ascending" | "descending";
@@ -41,11 +46,7 @@ interface AppRowProps {
   isChecked: boolean;
   onSelectApp: (app: InstalledApp) => void;
   onToggleCheck: (id: string) => void;
-  onUninstall: (app: InstalledApp) => void;
-  onForceDelete: (app: InstalledApp) => void;
-  onScanOnly: (app: InstalledApp) => void;
   onOpenContextMenu: (app: InstalledApp, e: MouseEvent<HTMLTableRowElement>) => void;
-  onOpenActionButtonMenu: (app: InstalledApp, e: MouseEvent<HTMLButtonElement>) => void;
 }
 
 const AppRow = memo(function AppRow({
@@ -54,11 +55,7 @@ const AppRow = memo(function AppRow({
   isChecked,
   onSelectApp,
   onToggleCheck,
-  onUninstall,
-  onForceDelete,
-  onScanOnly,
   onOpenContextMenu,
-  onOpenActionButtonMenu,
 }: AppRowProps) {
   const initial = (app.name.trim()[0] || "A").toUpperCase();
   const isUnknown = app.summary === "暂无说明";
@@ -103,7 +100,10 @@ const AppRow = memo(function AppRow({
             >
               {app.summary}
             </div>
-            <div className="app-pub" title={`${app.publisher || "未知发布商"}${app.version ? ` · v${app.version}` : ""}${app.installDate ? ` · ${app.installDate}` : ""}`}>
+            <div
+              className="app-pub"
+              title={`${app.publisher || "未知发布商"}${app.version ? ` · v${app.version}` : ""}${app.installDate ? ` · ${app.installDate}` : ""}`}
+            >
               {app.publisher || "未知发布商"}
               {app.version ? ` · v${app.version}` : ""}
               {app.installDate ? ` · ${app.installDate}` : ""}
@@ -124,44 +124,6 @@ const AppRow = memo(function AppRow({
       </td>
       <td style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
         {formatBytes(app.estimatedSizeBytes)}
-      </td>
-      <td onClick={(e) => e.stopPropagation()}>
-        <div className="row-actions">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => onUninstall(app)}
-            title="运行自带卸载程序并自动扫描残留"
-          >
-            <Trash2 size={12} /> 卸载
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost-danger"
-            onClick={() => onForceDelete(app)}
-            title="跳过卸载器，直接扫描并强制清理"
-          >
-            <Flame size={12} /> 强删
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => onScanOnly(app)}
-            title="仅扫描关联的文件、注册表与自启残留"
-          >
-            <Search size={12} /> 扫残留
-          </button>
-          <button
-            type="button"
-            className="btn btn-icon btn-sm"
-            aria-haspopup="menu"
-            aria-label={`更多操作：${app.name}`}
-            title="更多操作（或右键点击此行）"
-            onClick={(e) => onOpenActionButtonMenu(app, e)}
-          >
-            <MoreVertical size={13} />
-          </button>
-        </div>
       </td>
     </tr>
   );
@@ -186,38 +148,17 @@ export const AppTable = memo(function AppTable({
   const [sortDir, setSortDir] = useState<SortDir>("ascending");
   const [sortAnnouncement, setSortAnnouncement] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Set<AppCategory>>(new Set());
-  const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(null);
+  const [menuState, setMenuState] = useState<{ app: InstalledApp; x: number; y: number } | null>(
+    null,
+  );
 
   const handleOpenRowContextMenu = useCallback(
     (app: InstalledApp, e: MouseEvent<HTMLTableRowElement>) => {
       e.preventDefault();
       onSelectApp(app);
-      setContextMenu({ app, x: e.clientX, y: e.clientY });
+      setMenuState({ app, x: e.clientX, y: e.clientY });
     },
     [onSelectApp],
-  );
-
-  const handleOpenButtonMenu = useCallback(
-    (app: InstalledApp, e: MouseEvent<HTMLButtonElement>) => {
-      e.stopPropagation();
-      const rect = e.currentTarget.getBoundingClientRect();
-      setContextMenu((prev) =>
-        prev?.app.id === app.id && prev.anchorRect
-          ? null
-          : {
-              app,
-              x: rect.right,
-              y: rect.bottom,
-              anchorRect: {
-                left: rect.left,
-                right: rect.right,
-                top: rect.top,
-                bottom: rect.bottom,
-              },
-            },
-      );
-    },
-    [],
   );
 
   const sortedApps = useMemo(() => {
@@ -287,6 +228,101 @@ export const AppTable = memo(function AppTable({
     );
   };
 
+  const menuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!menuState) return [];
+    const app = menuState.app;
+    const isChecked = checkedIds.has(app.id);
+    const copyInfo = async () => {
+      const lines = [
+        `软件名称：${app.name}`,
+        app.version ? `版本：${app.version}` : null,
+        app.publisher ? `发布商：${app.publisher}` : null,
+        app.installLocation ? `安装目录：${app.installLocation}` : null,
+        app.registryFullPath ? `注册表项：${app.registryFullPath}` : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+      try {
+        await navigator.clipboard.writeText(lines);
+        onToast(`已复制「${app.name}」信息`);
+      } catch {
+        onToast("复制软件信息失败");
+      }
+    };
+
+    return [
+      {
+        id: "uninstall",
+        label: "卸载并扫残留",
+        icon: <Trash2 size={14} />,
+        onSelect: () => onUninstall(app),
+      },
+      {
+        id: "quiet",
+        label: "静默卸载并扫残留",
+        icon: <Zap size={14} />,
+        disabled: app.source === "portable",
+        onSelect: () => onQuietUninstall(app),
+      },
+      {
+        id: "force",
+        label: "强制删除",
+        icon: <Flame size={14} />,
+        danger: true,
+        onSelect: () => onForceDelete(app),
+      },
+      {
+        id: "scan",
+        label: "仅扫描关联残留",
+        icon: <Search size={14} />,
+        onSelect: () => onScanOnly(app),
+      },
+      { type: "separator", id: "sep-1" },
+      {
+        id: "batch",
+        label: isChecked ? "移出批量卸载队列" : "加入批量卸载队列",
+        icon: <Layers size={14} />,
+        disabled: batchRunning,
+        onSelect: () => onToggleCheck(app.id),
+      },
+      { type: "separator", id: "sep-2" },
+      {
+        id: "open-dir",
+        label: "打开安装目录",
+        icon: <FolderOpen size={14} />,
+        disabled: !app.installLocation.trim(),
+        onSelect: () => {
+          void api.openInExplorer(app.installLocation).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "open-reg",
+        label: "定位卸载注册表",
+        icon: <ExternalLink size={14} />,
+        disabled: !app.registryFullPath.trim(),
+        onSelect: () => {
+          void api.openInRegedit(app.registryFullPath).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "copy-info",
+        label: "复制软件信息",
+        icon: <Copy size={14} />,
+        onSelect: () => void copyInfo(),
+      },
+    ];
+  }, [
+    menuState,
+    checkedIds,
+    batchRunning,
+    onUninstall,
+    onQuietUninstall,
+    onForceDelete,
+    onScanOnly,
+    onToggleCheck,
+    onToast,
+  ]);
+
   return (
     <div
       className="table-scroll"
@@ -294,7 +330,7 @@ export const AppTable = memo(function AppTable({
       aria-labelledby="apps-table-caption"
       tabIndex={0}
       onScroll={() => {
-        if (contextMenu) setContextMenu(null);
+        if (menuState) setMenuState(null);
       }}
     >
       <div className="sr-only" role="status">
@@ -354,7 +390,7 @@ export const AppTable = memo(function AppTable({
             </th>
             <th
               scope="col"
-              style={{ width: 76 }}
+              style={{ width: 88 }}
               aria-sort={sortKey === "size" ? sortDir : undefined}
             >
               <button
@@ -365,34 +401,27 @@ export const AppTable = memo(function AppTable({
                 大小 {renderSortIcon("size")}
               </button>
             </th>
-            <th scope="col" style={{ width: 256 }}>
-              操作
-            </th>
           </tr>
         </thead>
         <tbody>
           {!groupByCategory
             ? sortedApps.map((app) => (
-                      <AppRow
-                        key={app.id}
-                        app={app}
-                        isSelected={selectedAppId === app.id}
-                        isChecked={checkedIds.has(app.id)}
-                        onSelectApp={onSelectApp}
-                        onToggleCheck={onToggleCheck}
-                        onUninstall={onUninstall}
-                        onForceDelete={onForceDelete}
-                        onScanOnly={onScanOnly}
-                        onOpenContextMenu={handleOpenRowContextMenu}
-                        onOpenActionButtonMenu={handleOpenButtonMenu}
-                      />
-                    ))
+                <AppRow
+                  key={app.id}
+                  app={app}
+                  isSelected={selectedAppId === app.id}
+                  isChecked={checkedIds.has(app.id)}
+                  onSelectApp={onSelectApp}
+                  onToggleCheck={onToggleCheck}
+                  onOpenContextMenu={handleOpenRowContextMenu}
+                />
+              ))
             : groupedApps.map((group) => {
                 const collapsed = collapsedGroups.has(group.category);
                 return (
                   <Fragment key={group.category}>
                     <tr className="group-header-row">
-                      <td colSpan={6}>
+                      <td colSpan={5}>
                         <button
                           type="button"
                           className="group-header-btn"
@@ -427,11 +456,7 @@ export const AppTable = memo(function AppTable({
                           isChecked={checkedIds.has(app.id)}
                           onSelectApp={onSelectApp}
                           onToggleCheck={onToggleCheck}
-                          onUninstall={onUninstall}
-                          onForceDelete={onForceDelete}
-                          onScanOnly={onScanOnly}
                           onOpenContextMenu={handleOpenRowContextMenu}
-                          onOpenActionButtonMenu={handleOpenButtonMenu}
                         />
                       ))}
                   </Fragment>
@@ -440,18 +465,13 @@ export const AppTable = memo(function AppTable({
         </tbody>
       </table>
 
-      {contextMenu && (
-        <AppContextMenu
-          menu={contextMenu}
-          isChecked={checkedIds.has(contextMenu.app.id)}
-          batchRunning={batchRunning}
-          onClose={() => setContextMenu(null)}
-          onUninstall={onUninstall}
-          onQuietUninstall={onQuietUninstall}
-          onForceDelete={onForceDelete}
-          onScanOnly={onScanOnly}
-          onToggleCheck={onToggleCheck}
-          onToast={onToast}
+      {menuState && (
+        <ContextMenu
+          header={menuState.app.name}
+          x={menuState.x}
+          y={menuState.y}
+          items={menuItems}
+          onClose={() => setMenuState(null)}
         />
       )}
     </div>

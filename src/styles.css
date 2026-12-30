@@ -2106,3 +2106,23 @@ input[type="number"]:focus {
   background: var(--bg-surface);
   border: 1px solid var(--border);
 }
+
+.hint-inline {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.batch-row-interactive,
+.vault-card-interactive,
+.disk-item-interactive,
+.cm-row-interactive {
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.batch-row-interactive:hover,
+.vault-card-interactive:hover,
+.disk-item-interactive:hover,
+.cm-row-interactive:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}

@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FolderOpen, History, Loader2, RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { HistoryRecord } from "../types";
 import { actionLabel, formatBytes, modeLabel, statusLabel } from "../utils";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 interface VaultHistoryViewProps {
-  // tab 保持挂载仅隐藏时，切回本页（active 变 true）重新拉取，
-  // 避免在其他页卸载产生的新记录看不到
   active: boolean;
   vaultRootDir: string;
   vaultTotalBytes: number;
@@ -24,8 +23,10 @@ export function VaultHistoryView({
   const [records, setRecords] = useState<HistoryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set());
-  // 清空备份是不可逆操作：先展开确认面板逐项核对，再执行
   const [purgeConfirmId, setPurgeConfirmId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ rec: HistoryRecord; x: number; y: number } | null>(
+    null,
+  );
 
   const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
@@ -46,57 +47,118 @@ export function VaultHistoryView({
     if (active) void load();
   }, [active, load]);
 
-  const handleRestore = async (id: string) => {
-    if (busyIds.has(id)) return;
-    setBusyIds((prev) => new Set(prev).add(id));
-    try {
-      const res = await api.restoreFromVault(id);
-      if (res.errors.length === 0) {
-        onToast(`已还原 ${res.restoredFiles} 个文件/目录、${res.restoredRegFiles} 个注册表备份、${res.restoredTasks} 个计划任务`);
-      } else {
-        onToast(`部分还原完成，存在 ${res.errors.length} 条提示`);
+  const handleRestore = useCallback(
+    async (id: string) => {
+      if (busyIds.has(id)) return;
+      setBusyIds((prev) => new Set(prev).add(id));
+      try {
+        const res = await api.restoreFromVault(id);
+        if (res.errors.length === 0) {
+          onToast(
+            `已还原 ${res.restoredFiles} 个文件/目录、${res.restoredRegFiles} 个注册表备份、${res.restoredTasks} 个计划任务`,
+          );
+        } else {
+          onToast(`部分还原完成，存在 ${res.errors.length} 条提示`);
+        }
+        await load();
+        onRefreshPrivilege();
+      } catch (e) {
+        onToast(`还原失败：${String(e)}`);
+      } finally {
+        setBusyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
       }
-      await load();
-      onRefreshPrivilege();
-    } catch (e) {
-      onToast(`还原失败：${String(e)}`);
-    } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    }
-  };
+    },
+    [busyIds, load, onRefreshPrivilege, onToast],
+  );
 
-  const handlePurge = async (id: string) => {
-    if (busyIds.has(id)) return;
-    setPurgeConfirmId(null);
-    setBusyIds((prev) => new Set(prev).add(id));
-    try {
-      await api.purgeVaultEntry(id);
-      onToast("已彻底清空该条记录的隔离区文件与备份");
-      await load();
-      onRefreshPrivilege();
-    } catch (e) {
-      onToast(`清空失败：${String(e)}`);
-    } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-    }
-  };
+  const handlePurge = useCallback(
+    async (id: string) => {
+      if (busyIds.has(id)) return;
+      setPurgeConfirmId(null);
+      setBusyIds((prev) => new Set(prev).add(id));
+      try {
+        await api.purgeVaultEntry(id);
+        onToast("已彻底清空备份并从列表移除该记录");
+        await load();
+        onRefreshPrivilege();
+      } catch (e) {
+        onToast(`清空失败：${String(e)}`);
+      } finally {
+        setBusyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      }
+    },
+    [busyIds, load, onRefreshPrivilege, onToast],
+  );
+
+  const menuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!menuState) return [];
+    const rec = menuState.rec;
+    const busy = busyIds.has(rec.id);
+    const canRestore = !rec.purged && !rec.restored;
+
+    return [
+      {
+        id: "restore",
+        label: "一键还原",
+        icon: <RotateCcw size={14} />,
+        disabled: busy || !canRestore,
+        onSelect: () => void handleRestore(rec.id),
+      },
+      {
+        id: "open-quarantine",
+        label: "打开隔离文件目录",
+        icon: <FolderOpen size={14} />,
+        disabled: !rec.quarantineDir,
+        onSelect: () => {
+          void api.openInExplorer(rec.quarantineDir).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "open-reg",
+        label: "打开 .reg 备份目录",
+        icon: <FolderOpen size={14} />,
+        disabled: !rec.regBackupDir,
+        onSelect: () => {
+          void api.openInExplorer(rec.regBackupDir).catch((e) => onToast(String(e)));
+        },
+      },
+      { type: "separator", id: "sep-1" },
+      {
+        id: "purge",
+        label: "清空备份并移除记录",
+        icon: <Trash2 size={14} />,
+        danger: true,
+        disabled: busy,
+        onSelect: () =>
+          setPurgeConfirmId((cur) => (cur === rec.id ? null : rec.id)),
+      },
+    ];
+  }, [menuState, busyIds, handleRestore, onToast]);
 
   return (
-    <div className="page-scroll">
+    <div
+      className="page-scroll"
+      onScroll={() => {
+        if (menuState) setMenuState(null);
+      }}
+    >
       <div className="page-header">
         <div>
           <h1 className="page-title">隔离区与回滚中心</h1>
           <p className="page-desc">
             隔离区路径：<code>{vaultRootDir}</code> · 当前占用约{" "}
             <strong>{formatBytes(vaultTotalBytes)}</strong>
+            <span className="hint-inline" style={{ marginLeft: 10 }}>
+              右键点击记录卡片可一键还原、打开备份或清空移除
+            </span>
           </p>
         </div>
         <button
@@ -128,16 +190,22 @@ export function VaultHistoryView({
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {records.map((rec) => {
             const busy = busyIds.has(rec.id);
-            const canRestore = !rec.purged && !rec.restored;
             return (
-              <div key={rec.id} className="card">
+              <div
+                key={rec.id}
+                className="card vault-card-interactive"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuState({ rec, x: e.clientX, y: e.clientY });
+                }}
+              >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
                   <div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <strong style={{ fontSize: 14.5 }}>{rec.appName}</strong>
                       <span className="badge badge-muted">{modeLabel[rec.uninstallMode]}</span>
                       {rec.restored && <span className="badge badge-success">已还原</span>}
-                      {rec.purged && <span className="badge badge-muted">备份已清空</span>}
+                      {busy && <Loader2 size={13} className="spin" color="var(--accent)" />}
                     </div>
                     <div className="vault-record-meta" style={{ marginTop: 6 }}>
                       <span>{rec.timestamp}</span>
@@ -146,51 +214,14 @@ export function VaultHistoryView({
                       <span>预计释放/隔离 {formatBytes(rec.totalFreedBytes)}</span>
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {rec.quarantineDir && !rec.purged && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void api.openInExplorer(rec.quarantineDir)}
-                      >
-                        <FolderOpen size={12} /> 隔离文件
-                      </button>
-                    )}
-                    {rec.regBackupDir && !rec.purged && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void api.openInExplorer(rec.regBackupDir)}
-                      >
-                        <FolderOpen size={12} /> .reg 备份
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busy || !canRestore}
-                      onClick={() => void handleRestore(rec.id)}
-                    >
-                      {busy ? <Loader2 size={12} className="spin" /> : <RotateCcw size={12} />}
-                      一键还原
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost-danger"
-                      disabled={busy || rec.purged}
-                      onClick={() => setPurgeConfirmId(purgeConfirmId === rec.id ? null : rec.id)}
-                    >
-                      <Trash2 size={12} /> 清空备份
-                    </button>
-                  </div>
                 </div>
 
-                {purgeConfirmId === rec.id && !rec.purged && (
+                {purgeConfirmId === rec.id && (
                   <div className="callout callout-danger" style={{ alignItems: "flex-start" }}>
                     <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div>
-                        确认彻底清空「<strong>{rec.appName}</strong>」这条记录的全部备份？
+                        确认彻底清空「<strong>{rec.appName}</strong>」的全部备份并从列表移除该记录？
                         涉及 {rec.outcomes.length} 项
                         {rec.quarantineDir ? <>，隔离文件目录 <code>{rec.quarantineDir}</code></> : null}
                         {rec.regBackupDir ? <>，注册表/计划任务备份目录 <code>{rec.regBackupDir}</code></> : null}
@@ -206,7 +237,7 @@ export function VaultHistoryView({
                           disabled={busy}
                           onClick={() => void handlePurge(rec.id)}
                         >
-                          <Trash2 size={12} /> 确认清空，不可恢复
+                          <Trash2 size={12} /> 确认清空并移除，不可恢复
                         </button>
                       </div>
                     </div>
@@ -234,6 +265,16 @@ export function VaultHistoryView({
             );
           })}
         </div>
+      )}
+
+      {menuState && (
+        <ContextMenu
+          header={menuState.rec.appName}
+          x={menuState.x}
+          y={menuState.y}
+          items={menuItems}
+          onClose={() => setMenuState(null)}
+        />
       )}
     </div>
   );

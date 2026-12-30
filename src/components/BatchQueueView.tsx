@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Flame,
+  FolderOpen,
   Layers,
   Loader2,
   Play,
+  Search,
   Square,
   Trash2,
   XCircle,
 } from "lucide-react";
+import { api } from "../api";
 import type { InstalledApp, UninstallMode } from "../types";
 import { formatBytes, sourceLabel } from "../utils";
+import { ContextMenu, type ContextMenuEntry } from "./ContextMenu";
 
 export interface BatchQueueResult {
   appId: string;
@@ -31,6 +36,9 @@ interface BatchQueueViewProps {
   onRemoveFromQueue: (id: string) => void;
   onClearQueue: () => void;
   onOpenScanAfter: (app: InstalledApp) => void;
+  onUninstall: (app: InstalledApp) => void;
+  onForceDelete: (app: InstalledApp) => void;
+  onToast: (msg: string) => void;
 }
 
 export function BatchQueueView({
@@ -46,9 +54,15 @@ export function BatchQueueView({
   onRemoveFromQueue,
   onClearQueue,
   onOpenScanAfter,
+  onUninstall,
+  onForceDelete,
+  onToast,
 }: BatchQueueViewProps) {
   // 执行前确认清单：逐项核对，含「建议保留」标红，未确认不执行
   const [confirming, setConfirming] = useState(false);
+  const [menuState, setMenuState] = useState<{ app: InstalledApp; x: number; y: number } | null>(
+    null,
+  );
   const queueKey = queuedApps.map((a) => a.id).join("|") + mode;
   const lastQueueKeyRef = useRef(queueKey);
   useEffect(() => {
@@ -59,14 +73,63 @@ export function BatchQueueView({
   }, [queueKey]);
   const keepRecommendedApps = queuedApps.filter((a) => a.keepRecommended);
 
+  const menuItems: ContextMenuEntry[] = useMemo(() => {
+    if (!menuState) return [];
+    const app = menuState.app;
+    return [
+      {
+        id: "scan",
+        label: "扫描残留",
+        icon: <Search size={14} />,
+        onSelect: () => onOpenScanAfter(app),
+      },
+      {
+        id: "uninstall",
+        label: "单独卸载并扫残留",
+        icon: <Trash2 size={14} />,
+        disabled: running,
+        onSelect: () => onUninstall(app),
+      },
+      {
+        id: "force",
+        label: "强制删除",
+        icon: <Flame size={14} />,
+        danger: true,
+        disabled: running,
+        onSelect: () => onForceDelete(app),
+      },
+      { type: "separator", id: "sep-1" },
+      {
+        id: "open-dir",
+        label: "打开安装目录",
+        icon: <FolderOpen size={14} />,
+        disabled: !app.installLocation.trim(),
+        onSelect: () => {
+          void api.openInExplorer(app.installLocation).catch((e) => onToast(String(e)));
+        },
+      },
+      {
+        id: "remove",
+        label: "移出队列",
+        icon: <Layers size={14} />,
+        disabled: running,
+        onSelect: () => onRemoveFromQueue(app.id),
+      },
+    ];
+  }, [menuState, running, onOpenScanAfter, onUninstall, onForceDelete, onRemoveFromQueue, onToast]);
+
   return (
-    <div className="page-scroll">
+    <div
+      className="page-scroll"
+      onScroll={() => {
+        if (menuState) setMenuState(null);
+      }}
+    >
       <div className="page-header">
         <div>
           <h1 className="page-title">批量卸载队列</h1>
           <p className="page-desc">
-            在「已安装软件」列表中勾选多个程序后，在此顺序执行批量卸载，并在完成后逐项深度扫描残留。
-            运行状态保存在主界面，切到其他页签不会中断或丢失进度。
+            在「已安装软件」列表中勾选多个程序后，在此顺序执行批量卸载。右键点击队列条目可扫描残留、单独操作或移出队列。
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -201,7 +264,14 @@ export function BatchQueueView({
             const res = results[app.id];
             const isCurrent = currentId === app.id;
             return (
-              <div key={app.id} className="batch-row">
+              <div
+                key={app.id}
+                className="batch-row batch-row-interactive"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuState({ app, x: e.clientX, y: e.clientY });
+                }}
+              >
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={app.keepRecommended ? { color: "var(--danger)" } : undefined}>
@@ -229,30 +299,21 @@ export function BatchQueueView({
                     </div>
                   )}
                 </div>
-                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  {isCurrent && <Loader2 size={15} className="spin" color="var(--accent)" />}
-                  {res && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => onOpenScanAfter(app)}
-                    >
-                      扫描残留
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={running}
-                    onClick={() => onRemoveFromQueue(app.id)}
-                  >
-                    移出
-                  </button>
-                </div>
+                {isCurrent && <Loader2 size={15} className="spin" color="var(--accent)" />}
               </div>
             );
           })}
         </div>
+      )}
+
+      {menuState && (
+        <ContextMenu
+          header={menuState.app.name}
+          x={menuState.x}
+          y={menuState.y}
+          items={menuItems}
+          onClose={() => setMenuState(null)}
+        />
       )}
     </div>
   );
