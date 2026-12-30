@@ -45,12 +45,14 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径: {e}"))?;
     let verb = to_wide(OsStr::new("runas"));
     let file = to_wide(exe.as_os_str());
+    let wait_args = format!("--wait-pid {}", std::process::id());
+    let params = to_wide(OsStr::new(&wait_args));
     let res = unsafe {
         ShellExecuteW(
             null_mut(),
             verb.as_ptr(),
             file.as_ptr(),
-            null(),
+            params.as_ptr(),
             null(),
             SW_SHOWNORMAL,
         )
@@ -139,6 +141,8 @@ const SYSTEM_TOOLS: &[(&str, &str)] = &[
     ("wscript.exe", r"System32\wscript.exe"),
     ("cscript.exe", r"System32\cscript.exe"),
     ("taskkill.exe", r"System32\taskkill.exe"),
+    ("reg.exe", r"System32\reg.exe"),
+    ("reg", r"System32\reg.exe"),
     ("regedit.exe", r"regedit.exe"),
     ("explorer.exe", r"explorer.exe"),
 ];

@@ -8,11 +8,19 @@ import { formatBytes } from "../utils";
 
 interface ForceShredderViewProps {
   active: boolean;
+  initialTargetPath?: string | null;
+  onInitialTargetConsumed?: () => void;
   onLaunchForceWizard: (app: InstalledApp) => void;
   onToast: (msg: string) => void;
 }
 
-export function ForceShredderView({ active, onLaunchForceWizard, onToast }: ForceShredderViewProps) {
+export function ForceShredderView({
+  active,
+  initialTargetPath,
+  onInitialTargetConsumed,
+  onLaunchForceWizard,
+  onToast,
+}: ForceShredderViewProps) {
   const [target, setTarget] = useState<InstalledApp | null>(null);
   const [loading, setLoading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -35,6 +43,13 @@ export function ForceShredderView({ active, onLaunchForceWizard, onToast }: Forc
     },
     [onToast],
   );
+
+  // 从系统右键（--shred "<path>"）启动直达时自动分析目标
+  useEffect(() => {
+    if (!initialTargetPath) return;
+    onInitialTargetConsumed?.();
+    void inspectPath(initialTargetPath);
+  }, [initialTargetPath, onInitialTargetConsumed, inspectPath]);
 
   // Tauri 原生拖放：仅本 tab 激活时响应（组件切 tab 保持挂载，
   // 不加守卫会在其他页面拖文件也误触发）。多文件只取第一个。

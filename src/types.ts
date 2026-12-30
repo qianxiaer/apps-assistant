@@ -352,3 +352,154 @@ export interface UpdateApplyResult {
   restarting: boolean;
   message: string;
 }
+
+// ---- 系统右键菜单管理 & 自身右键集成 ----
+
+export type ContextMenuScope =
+  | "file"
+  | "folder"
+  | "directoryBackground"
+  | "desktopBackground"
+  | "drive"
+  | "shortcut"
+  | "sendTo"
+  | "shellNew";
+
+export type ContextMenuKind = "shell" | "shellEx" | "sendTo" | "shellNew";
+
+export type RegistryHiveScope = "hkcu" | "hklm" | "userDir";
+
+export interface ContextMenuItem {
+  id: string;
+  name: string;
+  rawKeyName: string;
+  scope: ContextMenuScope;
+  kind: ContextMenuKind;
+  hive: RegistryHiveScope;
+  registryPath: string;
+  filePath: string;
+  command: string;
+  clsid: string | null;
+  sharedClsidCount: number;
+  publisher: string;
+  enabled: boolean;
+  disabledBy: string | null;
+  isSystem: boolean;
+  deleteProtected: boolean;
+  isBroken: boolean;
+  brokenReason: string | null;
+  requiresShift: boolean;
+  needsElevation: boolean;
+}
+
+export interface Win11MenuStyle {
+  isWindows11: boolean;
+  buildNumber: number;
+  isClassic: boolean;
+}
+
+export interface SelfIntegrationStatus {
+  enabled: boolean;
+  registeredExePath: string;
+  currentExePath: string;
+  pathMismatch: boolean;
+}
+
+export interface ContextMenuScanReport {
+  items: ContextMenuItem[];
+  win11Style: Win11MenuStyle;
+  selfIntegration: SelfIntegrationStatus;
+  isElevated: boolean;
+  scannedAt: string;
+  durationMs: number;
+}
+
+export interface ContextMenuToggleResult {
+  itemId: string;
+  enabled: boolean;
+  needsRestartExplorer: boolean;
+  affectedIds: string[];
+  message: string;
+}
+
+export interface ContextMenuDeleteOutcome {
+  itemId: string;
+  itemName: string;
+  success: boolean;
+  backupId: string | null;
+  error: string | null;
+}
+
+export interface ContextMenuBatchDeleteResult {
+  succeeded: number;
+  failed: number;
+  outcomes: ContextMenuDeleteOutcome[];
+}
+
+export interface ContextMenuBackupRecord {
+  id: string;
+  timestamp: string;
+  itemName: string;
+  scope: ContextMenuScope;
+  kind: ContextMenuKind;
+  hive: RegistryHiveScope;
+  originalPath: string;
+  backupPath: string;
+  restored: boolean;
+  purged: boolean;
+}
+
+export interface ContextMenuRestoreResult {
+  backupId: string;
+  message: string;
+}
+
+// ---- 搁置项目清理 ----
+
+export type ProjectDeleteMode = "recycle" | "permanent";
+
+export interface ProjectCleanerConfig {
+  projectRoots: string[];
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  versionTag: string | null;
+  rootDir: string;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  lastModified: string;
+  idleDays: number;
+  techTags: string[];
+  hasGit: boolean;
+  locked: boolean;
+  lockReason: string | null;
+}
+
+export interface ProjectScanReport {
+  roots: string[];
+  items: ProjectItem[];
+  totalBytes: number;
+  scannedAt: string;
+  durationMs: number;
+}
+
+export interface ProjectDeleteItemResult {
+  id: string;
+  name: string;
+  path: string;
+  success: boolean;
+  freedBytes: number;
+  removedEmptyParent: boolean;
+  error: string | null;
+}
+
+export interface ProjectDeleteSummary {
+  mode: ProjectDeleteMode;
+  succeeded: number;
+  failed: number;
+  totalFreedBytes: number;
+  results: ProjectDeleteItemResult[];
+}

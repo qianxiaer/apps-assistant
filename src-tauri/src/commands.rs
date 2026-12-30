@@ -218,6 +218,8 @@ pub fn open_in_regedit(full_key: String) -> Result<(), String> {
         format!(r"计算机\HKEY_LOCAL_MACHINE\{rest}")
     } else if let Some(rest) = trimmed.strip_prefix("HKCU\\") {
         format!(r"计算机\HKEY_CURRENT_USER\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("HKCR\\") {
+        format!(r"计算机\HKEY_CLASSES_ROOT\{rest}")
     } else {
         format!(r"计算机\{trimmed}")
     };

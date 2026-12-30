@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useMemo, useState, type MouseEvent } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -6,11 +6,13 @@ import {
   ChevronDown,
   ChevronRight,
   Flame,
+  MoreVertical,
   Search,
   Trash2,
 } from "lucide-react";
 import type { AppCategory, InstalledApp } from "../types";
 import { avatarColor, categoryLabel, categoryOrder, formatBytes, sourceLabel } from "../utils";
+import { AppContextMenu, type AppContextMenuState } from "./AppContextMenu";
 
 type SortKey = "name" | "category" | "source" | "size";
 type SortDir = "ascending" | "descending";
@@ -20,12 +22,15 @@ interface AppTableProps {
   selectedAppId: string | null;
   checkedIds: Set<string>;
   groupByCategory: boolean;
+  batchRunning: boolean;
   onSelectApp: (app: InstalledApp) => void;
   onToggleCheck: (id: string) => void;
   onToggleAllVisible: (ids: string[]) => void;
   onUninstall: (app: InstalledApp) => void;
+  onQuietUninstall: (app: InstalledApp) => void;
   onForceDelete: (app: InstalledApp) => void;
   onScanOnly: (app: InstalledApp) => void;
+  onToast: (msg: string) => void;
 }
 
 const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
@@ -39,6 +44,8 @@ interface AppRowProps {
   onUninstall: (app: InstalledApp) => void;
   onForceDelete: (app: InstalledApp) => void;
   onScanOnly: (app: InstalledApp) => void;
+  onOpenContextMenu: (app: InstalledApp, e: MouseEvent<HTMLTableRowElement>) => void;
+  onOpenActionButtonMenu: (app: InstalledApp, e: MouseEvent<HTMLButtonElement>) => void;
 }
 
 const AppRow = memo(function AppRow({
@@ -50,6 +57,8 @@ const AppRow = memo(function AppRow({
   onUninstall,
   onForceDelete,
   onScanOnly,
+  onOpenContextMenu,
+  onOpenActionButtonMenu,
 }: AppRowProps) {
   const initial = (app.name.trim()[0] || "A").toUpperCase();
   const isUnknown = app.summary === "暂无说明";
@@ -58,6 +67,7 @@ const AppRow = memo(function AppRow({
     <tr
       className={isSelected ? "selected" : undefined}
       onClick={() => onSelectApp(app)}
+      onContextMenu={(e) => onOpenContextMenu(app, e)}
     >
       <td onClick={(e) => e.stopPropagation()}>
         <input
@@ -141,6 +151,16 @@ const AppRow = memo(function AppRow({
           >
             <Search size={12} /> 扫残留
           </button>
+          <button
+            type="button"
+            className="btn btn-icon btn-sm"
+            aria-haspopup="menu"
+            aria-label={`更多操作：${app.name}`}
+            title="更多操作（或右键点击此行）"
+            onClick={(e) => onOpenActionButtonMenu(app, e)}
+          >
+            <MoreVertical size={13} />
+          </button>
         </div>
       </td>
     </tr>
@@ -152,17 +172,53 @@ export const AppTable = memo(function AppTable({
   selectedAppId,
   checkedIds,
   groupByCategory,
+  batchRunning,
   onSelectApp,
   onToggleCheck,
   onToggleAllVisible,
   onUninstall,
+  onQuietUninstall,
   onForceDelete,
   onScanOnly,
+  onToast,
 }: AppTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>("name");
   const [sortDir, setSortDir] = useState<SortDir>("ascending");
   const [sortAnnouncement, setSortAnnouncement] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Set<AppCategory>>(new Set());
+  const [contextMenu, setContextMenu] = useState<AppContextMenuState | null>(null);
+
+  const handleOpenRowContextMenu = useCallback(
+    (app: InstalledApp, e: MouseEvent<HTMLTableRowElement>) => {
+      e.preventDefault();
+      onSelectApp(app);
+      setContextMenu({ app, x: e.clientX, y: e.clientY });
+    },
+    [onSelectApp],
+  );
+
+  const handleOpenButtonMenu = useCallback(
+    (app: InstalledApp, e: MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      const rect = e.currentTarget.getBoundingClientRect();
+      setContextMenu((prev) =>
+        prev?.app.id === app.id && prev.anchorRect
+          ? null
+          : {
+              app,
+              x: rect.right,
+              y: rect.bottom,
+              anchorRect: {
+                left: rect.left,
+                right: rect.right,
+                top: rect.top,
+                bottom: rect.bottom,
+              },
+            },
+      );
+    },
+    [],
+  );
 
   const sortedApps = useMemo(() => {
     const factor = sortDir === "ascending" ? 1 : -1;
@@ -237,6 +293,9 @@ export const AppTable = memo(function AppTable({
       role="region"
       aria-labelledby="apps-table-caption"
       tabIndex={0}
+      onScroll={() => {
+        if (contextMenu) setContextMenu(null);
+      }}
     >
       <div className="sr-only" role="status">
         {sortAnnouncement}
@@ -306,7 +365,7 @@ export const AppTable = memo(function AppTable({
                 大小 {renderSortIcon("size")}
               </button>
             </th>
-            <th scope="col" style={{ width: 224 }}>
+            <th scope="col" style={{ width: 256 }}>
               操作
             </th>
           </tr>
@@ -324,6 +383,8 @@ export const AppTable = memo(function AppTable({
                         onUninstall={onUninstall}
                         onForceDelete={onForceDelete}
                         onScanOnly={onScanOnly}
+                        onOpenContextMenu={handleOpenRowContextMenu}
+                        onOpenActionButtonMenu={handleOpenButtonMenu}
                       />
                     ))
             : groupedApps.map((group) => {
@@ -369,6 +430,8 @@ export const AppTable = memo(function AppTable({
                           onUninstall={onUninstall}
                           onForceDelete={onForceDelete}
                           onScanOnly={onScanOnly}
+                          onOpenContextMenu={handleOpenRowContextMenu}
+                          onOpenActionButtonMenu={handleOpenButtonMenu}
                         />
                       ))}
                   </Fragment>
@@ -376,6 +439,21 @@ export const AppTable = memo(function AppTable({
               })}
         </tbody>
       </table>
+
+      {contextMenu && (
+        <AppContextMenu
+          menu={contextMenu}
+          isChecked={checkedIds.has(contextMenu.app.id)}
+          batchRunning={batchRunning}
+          onClose={() => setContextMenu(null)}
+          onUninstall={onUninstall}
+          onQuietUninstall={onQuietUninstall}
+          onForceDelete={onForceDelete}
+          onScanOnly={onScanOnly}
+          onToggleCheck={onToggleCheck}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 });

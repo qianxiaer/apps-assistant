@@ -1813,15 +1813,20 @@ fn cleanup_update_leftovers() {
     }
 }
 
-/// 后台线程等待旧进程退出（最多 10 秒，不阻塞首屏），并清理 `.old` 与 `.tmp` 残留。
+/// 若通过 `--wait-pid <PID>` 启动（热更新或管理员重启），在主线程同步等待旧进程退出，
+/// 避免与旧进程的单实例互斥锁产生竞态；普通冷启动无该参数则直接返回。
+pub fn wait_for_previous_pid_blocking() {
+    if let Some(pid) = parse_wait_pid_args(std::env::args().skip(1)) {
+        wait_for_pid_exit(pid, WAIT_PID_TIMEOUT_MS);
+    }
+}
+
+/// 后台线程清理 `.old`、`.tmp` 与过期 `.part` 残留，不阻塞首屏。
 pub fn spawn_post_update_cleanup() {
-    let wait_pid = parse_wait_pid_args(std::env::args().skip(1));
+    let has_wait_pid = parse_wait_pid_args(std::env::args().skip(1)).is_some();
     std::thread::spawn(move || {
-        if let Some(pid) = wait_pid {
-            wait_for_pid_exit(pid, WAIT_PID_TIMEOUT_MS);
-        }
         cleanup_update_leftovers();
-        if wait_pid.is_some() {
+        if has_wait_pid {
             std::thread::sleep(Duration::from_millis(400));
             cleanup_update_leftovers();
         }

@@ -2,11 +2,13 @@ import { Component, Suspense, lazy, useCallback, useEffect, useMemo, useRef, use
 import {
   ArrowUpCircle,
   Flame,
+  FolderX,
   History,
   LayoutList,
   Layers,
   Loader2,
   Moon,
+  MousePointerClick,
   Package,
   RefreshCw,
   Search,
@@ -39,6 +41,12 @@ const UninstallWizardDialog = lazy(() =>
 );
 const VaultHistoryView = lazy(() =>
   import("./components/VaultHistoryView").then((m) => ({ default: m.VaultHistoryView })),
+);
+const ContextMenuView = lazy(() =>
+  import("./components/ContextMenuView").then((m) => ({ default: m.ContextMenuView })),
+);
+const ProjectCleanerView = lazy(() =>
+  import("./components/ProjectCleanerView").then((m) => ({ default: m.ProjectCleanerView })),
 );
 const UpdateModal = lazy(() =>
   import("./components/UpdateModal").then((m) => ({ default: m.UpdateModal })),
@@ -80,7 +88,7 @@ class PaneErrorBoundary extends Component<
   }
 }
 
-type NavTab = "apps" | "shredder" | "batch" | "vault" | "disk";
+type NavTab = "apps" | "shredder" | "batch" | "vault" | "disk" | "projects" | "contextMenu";
 type SourceFilter = "all" | "win32" | "store";
 type CategoryFilter = "all" | AppCategory;
 
@@ -145,6 +153,7 @@ export default function App() {
   const [wizardScanOnly, setWizardScanOnly] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
+  const [launchShredPath, setLaunchShredPath] = useState<string | null>(null);
   const [versionInfo, setVersionInfo] = useState<AppVersionInfo>({
     version: "",
     isDebug: false,
@@ -211,6 +220,49 @@ export default function App() {
     void refreshPrivilege();
     void loadApps();
   }, [refreshPrivilege, loadApps]);
+
+  // 监听单实例唤醒事件（已有窗口运行时通过系统右键再次触发 --shred）
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void api
+      .onAppLaunchShred((targetPath) => {
+        if (!targetPath) return;
+        setLaunchShredPath(targetPath);
+        switchTab("shredder");
+        showToast("已从系统右键加载目标，正在分析…");
+      })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // ignore in browser preview
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [switchTab, showToast]);
+
+  // 检测是否由系统右键菜单 `--shred <path>` 拉起，直达「强制删除」页并自动分析
+  useEffect(() => {
+    let active = true;
+    void api
+      .consumeLaunchShredTarget()
+      .then((targetPath) => {
+        if (!active || !targetPath) return;
+        setLaunchShredPath(targetPath);
+        switchTab("shredder");
+        showToast("已从系统右键加载目标，正在分析…");
+      })
+      .catch(() => {
+        // ignore in browser preview
+      });
+    return () => {
+      active = false;
+    };
+  }, [switchTab, showToast]);
 
   // 启动时读取版本信息，延迟 3 秒静默检查一次更新（失败不打扰用户）
   useEffect(() => {
@@ -357,6 +409,10 @@ export default function App() {
     (app: InstalledApp) => openWizard(app, "normal", false),
     [openWizard],
   );
+  const handleQuietUninstall = useCallback(
+    (app: InstalledApp) => openWizard(app, "quiet", false),
+    [openWizard],
+  );
   const handleForceDelete = useCallback(
     (app: InstalledApp) => openWizard(app, "force", false),
     [openWizard],
@@ -418,7 +474,7 @@ export default function App() {
           </div>
           <div>
             <div className="brand-title">软件管家</div>
-            <div className="brand-sub">卸载 · 残留清理 · 垃圾清理</div>
+            <div className="brand-sub">卸载 · 残留 · 右键 · 清理</div>
           </div>
         </div>
 
@@ -472,6 +528,26 @@ export default function App() {
           >
             <span className="nav-item-left">
               <Trash2 size={16} /> 垃圾清理
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item ${tab === "projects" ? "active" : ""}`}
+            onClick={() => switchTab("projects")}
+          >
+            <span className="nav-item-left">
+              <FolderX size={16} /> 项目清理
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item ${tab === "contextMenu" ? "active" : ""}`}
+            onClick={() => switchTab("contextMenu")}
+          >
+            <span className="nav-item-left">
+              <MousePointerClick size={16} /> 右键菜单
             </span>
           </button>
         </nav>
@@ -662,12 +738,15 @@ export default function App() {
                     selectedAppId={selectedApp?.id ?? null}
                     checkedIds={checkedIds}
                     groupByCategory={groupByCategory}
+                    batchRunning={batchRunning}
                     onSelectApp={setSelectedApp}
                     onToggleCheck={toggleCheck}
                     onToggleAllVisible={toggleAllVisible}
                     onUninstall={handleUninstall}
+                    onQuietUninstall={handleQuietUninstall}
                     onForceDelete={handleForceDelete}
                     onScanOnly={handleScanOnly}
+                    onToast={showToast}
                   />
                 )}
               </section>
@@ -690,6 +769,8 @@ export default function App() {
           <div className="tab-pane" hidden={tab !== "shredder"}>
             <PaneErrorBoundary><Suspense fallback={<div className="empty-state"><Loader2 size={28} className="spin" /></div>}><ForceShredderView
               active={tab === "shredder" && !wizardOpen}
+              initialTargetPath={launchShredPath}
+              onInitialTargetConsumed={() => setLaunchShredPath(null)}
               onLaunchForceWizard={handleForceDelete}
               onToast={showToast}
             /></Suspense></PaneErrorBoundary>
@@ -724,6 +805,12 @@ export default function App() {
           </div>
         )}
 
+        {visitedTabs.has("projects") && (
+          <div className="tab-pane" hidden={tab !== "projects"}>
+            <PaneErrorBoundary><Suspense fallback={<div className="empty-state"><Loader2 size={28} className="spin" /></div>}><ProjectCleanerView active={tab === "projects"} onToast={showToast} /></Suspense></PaneErrorBoundary>
+          </div>
+        )}
+
         {visitedTabs.has("vault") && (
           <div className="tab-pane" hidden={tab !== "vault"}>
             <PaneErrorBoundary><Suspense fallback={<div className="empty-state"><Loader2 size={28} className="spin" /></div>}><VaultHistoryView
@@ -731,6 +818,19 @@ export default function App() {
               vaultRootDir={privilege.vaultRootDir}
               vaultTotalBytes={privilege.vaultTotalBytes}
               onRefreshPrivilege={() => void refreshPrivilege()}
+              onToast={showToast}
+            /></Suspense></PaneErrorBoundary>
+          </div>
+        )}
+
+        {visitedTabs.has("contextMenu") && (
+          <div className="tab-pane" hidden={tab !== "contextMenu"}>
+            <PaneErrorBoundary><Suspense fallback={<div className="empty-state"><Loader2 size={28} className="spin" /></div>}><ContextMenuView
+              active={tab === "contextMenu"}
+              isElevated={privilege.isElevated}
+              onRelaunchAsAdmin={() =>
+                api.relaunchAsAdmin().catch((e) => showToast(String(e)))
+              }
               onToast={showToast}
             /></Suspense></PaneErrorBoundary>
           </div>

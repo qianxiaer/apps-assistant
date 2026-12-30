@@ -23,6 +23,17 @@ import type {
   UpdateApplyResult,
   UpdateCheckResult,
   UpdateProgressEvent,
+  ContextMenuBackupRecord,
+  ContextMenuBatchDeleteResult,
+  ContextMenuRestoreResult,
+  ContextMenuScanReport,
+  ContextMenuToggleResult,
+  SelfIntegrationStatus,
+  Win11MenuStyle,
+  ProjectCleanerConfig,
+  ProjectDeleteMode,
+  ProjectDeleteSummary,
+  ProjectScanReport,
 } from "./types";
 
 export const api = {
@@ -82,4 +93,31 @@ export const api = {
     handler: (payload: UpdateProgressEvent) => void,
   ): Promise<UnlistenFn> =>
     listen<UpdateProgressEvent>("app-update-progress", (event) => handler(event.payload)),
+  // ---- 系统右键菜单管理 & 自身右键集成 ----
+  ctxmenuScan: () => invoke<ContextMenuScanReport>("ctxmenu_scan"),
+  ctxmenuSetEnabled: (itemId: string, enabled: boolean) =>
+    invoke<ContextMenuToggleResult>("ctxmenu_set_enabled", { itemId, enabled }),
+  ctxmenuDeleteItems: (itemIds: string[]) =>
+    invoke<ContextMenuBatchDeleteResult>("ctxmenu_delete_items", { itemIds }),
+  ctxmenuGetBackups: () => invoke<ContextMenuBackupRecord[]>("ctxmenu_get_backups"),
+  ctxmenuRestoreBackup: (backupId: string) =>
+    invoke<ContextMenuRestoreResult>("ctxmenu_restore_backup", { backupId }),
+  ctxmenuPurgeBackup: (backupId: string) =>
+    invoke<void>("ctxmenu_purge_backup", { backupId }),
+  ctxmenuSetWin11Classic: (classic: boolean) =>
+    invoke<Win11MenuStyle>("ctxmenu_set_win11_classic", { classic }),
+  ctxmenuRestartExplorer: () => invoke<void>("ctxmenu_restart_explorer"),
+  ctxmenuSetSelfIntegration: (enabled: boolean) =>
+    invoke<SelfIntegrationStatus>("ctxmenu_set_self_integration", { enabled }),
+  consumeLaunchShredTarget: () =>
+    invoke<string | null>("consume_launch_shred_target"),
+  onAppLaunchShred: (handler: (targetPath: string) => void): Promise<UnlistenFn> =>
+    listen<string>("app-launch-shred", (event) => handler(event.payload)),
+  // ---- 搁置项目清理 ----
+  projectScan: () => invoke<ProjectScanReport>("project_scan"),
+  projectDelete: (projectIds: string[], mode: ProjectDeleteMode) =>
+    invoke<ProjectDeleteSummary>("project_delete", { projectIds, mode }),
+  projectGetConfig: () => invoke<ProjectCleanerConfig>("project_get_config"),
+  projectUpdateConfig: (newConfig: ProjectCleanerConfig) =>
+    invoke<ProjectCleanerConfig>("project_update_config", { newConfig }),
 };
