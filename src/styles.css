@@ -659,6 +659,11 @@ table.apps-table tbody tr.selected {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+table.apps-table tbody tr.context-target:not(.selected) {
+  background: var(--bg-hover);
+  box-shadow: inset 2px 0 0 var(--border-strong);
+}
+
 table.apps-table td {
   padding: 9px 9px;
   vertical-align: middle;

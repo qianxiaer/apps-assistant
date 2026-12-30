@@ -43,6 +43,7 @@ const collator = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base"
 interface AppRowProps {
   app: InstalledApp;
   isSelected: boolean;
+  isContextTarget: boolean;
   isChecked: boolean;
   onSelectApp: (app: InstalledApp) => void;
   onToggleCheck: (id: string) => void;
@@ -52,6 +53,7 @@ interface AppRowProps {
 const AppRow = memo(function AppRow({
   app,
   isSelected,
+  isContextTarget,
   isChecked,
   onSelectApp,
   onToggleCheck,
@@ -59,10 +61,16 @@ const AppRow = memo(function AppRow({
 }: AppRowProps) {
   const initial = (app.name.trim()[0] || "A").toUpperCase();
   const isUnknown = app.summary === "暂无说明";
+  const rowClass = [
+    isSelected ? "selected" : "",
+    isContextTarget ? "context-target" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <tr
-      className={isSelected ? "selected" : undefined}
+      className={rowClass || undefined}
       onClick={() => onSelectApp(app)}
       onContextMenu={(e) => onOpenContextMenu(app, e)}
     >
@@ -155,10 +163,10 @@ export const AppTable = memo(function AppTable({
   const handleOpenRowContextMenu = useCallback(
     (app: InstalledApp, e: MouseEvent<HTMLTableRowElement>) => {
       e.preventDefault();
-      onSelectApp(app);
+      e.stopPropagation();
       setMenuState({ app, x: e.clientX, y: e.clientY });
     },
-    [onSelectApp],
+    [],
   );
 
   const sortedApps = useMemo(() => {
@@ -410,6 +418,7 @@ export const AppTable = memo(function AppTable({
                   key={app.id}
                   app={app}
                   isSelected={selectedAppId === app.id}
+                  isContextTarget={menuState?.app.id === app.id}
                   isChecked={checkedIds.has(app.id)}
                   onSelectApp={onSelectApp}
                   onToggleCheck={onToggleCheck}
@@ -453,6 +462,7 @@ export const AppTable = memo(function AppTable({
                           key={app.id}
                           app={app}
                           isSelected={selectedAppId === app.id}
+                          isContextTarget={menuState?.app.id === app.id}
                           isChecked={checkedIds.has(app.id)}
                           onSelectApp={onSelectApp}
                           onToggleCheck={onToggleCheck}
