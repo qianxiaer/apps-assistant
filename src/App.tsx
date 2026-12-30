@@ -149,7 +149,7 @@ export default function App() {
     version: "",
     isDebug: false,
     dirWritable: true,
-    latestFeedUrl: "https://git.askzhao.site/dl/personal/apps-assistant/latest.json",
+    latestFeedUrl: "https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json",
   });
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);

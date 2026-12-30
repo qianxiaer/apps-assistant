@@ -80,14 +80,15 @@ $normalizedVer = $Version.Trim().TrimStart('v')
 $targetTuple = Parse-VersionTuple $normalizedVer
 $tagName = "v$normalizedVer"
 
-# 0. 检查 Gitea 工作流文件必须为纯 LF（严禁 CRLF）
-foreach ($wf in @(".gitea\workflows\ci.yml", ".gitea\workflows\release.yml")) {
+# 0. 检查 GitHub 工作流文件存在且为纯 LF（严禁 CRLF）
+foreach ($wf in @(".github\workflows\ci.yml", ".github\workflows\release.yml")) {
     $wfPath = Join-Path $repoRoot $wf
-    if (Test-Path $wfPath) {
-        $bytes = [System.IO.File]::ReadAllBytes($wfPath)
-        if ($bytes -contains [byte]13) {
-            throw "工作流文件 $wf 包含 CRLF（CR 字节），请先转为纯 LF 换行符后再发版。"
-        }
+    if (-not (Test-Path $wfPath)) {
+        throw "缺少 GitHub Actions 工作流文件：$wf"
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($wfPath)
+    if ($bytes -contains [byte]13) {
+        throw "工作流文件 $wf 包含 CRLF（CR 字节），请先转为纯 LF 换行符后再发版。"
     }
 }
 
@@ -223,7 +224,7 @@ Invoke-GitWithRetry -ArgsList @("push", "origin", "main") -Action "推送 main �
 Invoke-GitWithRetry -ArgsList @("push", "origin", $tagName) -Action "推送 Tag $tagName" | Out-Null
 
 Write-Host ""
-Write-Host "已推送 main 与 $tagName 到 origin，Gitea 服务器将自动编译打包并刷新静态分发。" -ForegroundColor Green
-Write-Host "  Actions:     https://git.askzhao.site/personal/apps-assistant/actions"
-Write-Host "  Release:     https://git.askzhao.site/personal/apps-assistant/releases/tag/$tagName"
-Write-Host "  Latest JSON: https://git.askzhao.site/dl/personal/apps-assistant/latest.json"
+Write-Host "已推送 main 与 $tagName 到 origin，GitHub Actions 将自动编译打包并发布 GitHub Release。" -ForegroundColor Green
+Write-Host "  Actions:     https://github.com/qianxiaer/apps-assistant/actions"
+Write-Host "  Release:     https://github.com/qianxiaer/apps-assistant/releases/tag/$tagName"
+Write-Host "  Latest JSON: https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json"

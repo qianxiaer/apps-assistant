@@ -1,9 +1,10 @@
-//! 免令牌只读静态分发更新引擎（Gitea Release -> /dl/<owner>/<repo>/latest.json）。
+//! 免令牌 GitHub Releases 更新引擎（https://github.com/<owner>/<repo>/releases/latest/download/latest.json）。
 //!
-//! 安全与可靠性护栏（对齐 lite-office 实战实现）：
-//! 1. 仅信任硬编码 HTTPS 源 `https://git.askzhao.site/dl/personal/apps-assistant/`，
+//! 安全与可靠性护栏：
+//! 1. 仅信任硬编码 HTTPS 源 `https://github.com/qianxiaer/apps-assistant/releases/`，
 //!    严格校验协议、主机、端口 443、无 userinfo、无 query/fragment、无路径穿越
-//!    （含 `.` / `..` / `%2e` / `%2f` / `%5c` / `%00` 及双重编码）；每一跳重定向复核白名单。
+//!    （含 `.` / `..` / `%2e` / `%2f` / `%5c` / `%00` 及双重编码）；资产 URL 精确绑定目标 Tag 与文件名；
+//!    每一跳重定向仅允许 github.com 下载入口或 GitHub 官方资产 CDN 域名。
 //! 2. 严格按数值 SemVer（3/4 段纯数字）只升不降，下载及安装前双重校验。
 //! 3. 元数据请求设总超时 20s + 读超时 20s；大文件流式下载使用 `total_timeout = None`
 //!    + `read_timeout = 30s`，支持最多 2 次 `Range` 断点续传（严格校验 206 与 Content-Range）。
@@ -14,6 +15,7 @@
 //!    原子重命名热替换并携带 `--wait-pid <PID>` 重启，失败自动回滚旧版。
 
 use std::cmp::Ordering;
+use std::error::Error as StdError;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -32,12 +34,19 @@ use url::Url;
 #[cfg(windows)]
 use crate::winutil::to_wide;
 
-pub const UPDATE_HOST: &str = "git.askzhao.site";
-pub const UPDATE_REPO: &str = "personal/apps-assistant";
+pub const UPDATE_HOST: &str = "github.com";
+pub const UPDATE_REPO: &str = "qianxiaer/apps-assistant";
 pub const UPDATE_LATEST_URL: &str =
-    "https://git.askzhao.site/dl/personal/apps-assistant/latest.json";
-pub const UPDATE_DL_PATH_PREFIX: &str = "/dl/personal/apps-assistant/";
-pub const UPDATE_HTML_PATH_PREFIX: &str = "/personal/apps-assistant/";
+    "https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json";
+pub const UPDATE_DL_PATH_PREFIX: &str = "/qianxiaer/apps-assistant/releases/download/";
+pub const UPDATE_LATEST_PATH_PREFIX: &str = "/qianxiaer/apps-assistant/releases/latest/download/";
+pub const UPDATE_HTML_PATH_PREFIX: &str = "/qianxiaer/apps-assistant/releases/tag/";
+/// GitHub Release 资产下载会 302 跳转到带临时签名的官方 CDN 域名，仅重定向跳放行这些主机。
+pub const GITHUB_ASSET_HOSTS: [&str; 3] = [
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
 pub const UPDATE_EVENT_NAME: &str = "app-update-progress";
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -294,11 +303,12 @@ fn percent_decode_once(input: &str) -> Result<String, String> {
 
 /// 严格 URL 白名单校验：
 /// - 仅允许 `https`
-/// - 主机严格等于 `git.askzhao.site`
+/// - 主机严格等于 `github.com`
 /// - 端口严格为 `443`
 /// - 无 userinfo、无查询参数 `?`、无锚点 `#`
 /// - 原始及解码路径无 `..`、`.`、`\`、NUL、控制字符及 `%2e` / `%2f` / `%5c` / `%00`（含双重编码）
-/// - Download 要求 `/dl/personal/apps-assistant/` 前缀；ReleasePage 要求 `/personal/apps-assistant/` 前缀
+/// - Download 要求 `/qianxiaer/apps-assistant/releases/download/` 或 `.../releases/latest/download/` 前缀；
+///   ReleasePage 要求 `/qianxiaer/apps-assistant/releases/tag/` 前缀
 pub fn validate_update_url(raw: &str, kind: UrlKind) -> Result<Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -335,9 +345,11 @@ pub fn validate_update_url(raw: &str, kind: UrlKind) -> Result<Url, String> {
         return Err("更新 URL 不允许包含查询参数或锚点".to_string());
     }
 
-    let expected_prefix = match kind {
-        UrlKind::Download => UPDATE_DL_PATH_PREFIX,
-        UrlKind::ReleasePage => UPDATE_HTML_PATH_PREFIX,
+    let path_allowed = |p: &str| match kind {
+        UrlKind::Download => {
+            p.starts_with(UPDATE_DL_PATH_PREFIX) || p.starts_with(UPDATE_LATEST_PATH_PREFIX)
+        }
+        UrlKind::ReleasePage => p.starts_with(UPDATE_HTML_PATH_PREFIX),
     };
 
     // 检查原始路径（防 Url::parse 提前折叠 `..` 或 `.`）
@@ -365,14 +377,12 @@ pub fn validate_update_url(raw: &str, kind: UrlKind) -> Result<Url, String> {
             return Err("更新 URL 路径包含禁止的编码序列".to_string());
         }
     }
-    if !raw_path.starts_with(expected_prefix) {
-        return Err(format!(
-            "更新 URL 路径超出允许范围（要求前缀 {expected_prefix}）: {raw_path}"
-        ));
+    if !path_allowed(raw_path) {
+        return Err(format!("更新 URL 路径超出允许范围: {raw_path}"));
     }
 
     let decoded = percent_decode_once(raw_path)?;
-    if decoded.contains('\0') || decoded.contains('\\') || !decoded.starts_with(expected_prefix) {
+    if decoded.contains('\0') || decoded.contains('\\') || !path_allowed(&decoded) {
         return Err("更新 URL 解码后路径不合法".to_string());
     }
     if decoded.contains('%') {
@@ -396,6 +406,108 @@ pub fn validate_update_url(raw: &str, kind: UrlKind) -> Result<Url, String> {
         }
     }
     Ok(parsed)
+}
+
+/// 校验更新资产 URL 精确绑定 `<UPDATE_DL_PATH_PREFIX><tag_name>/<file_name>`，防止跨版本拼接旧包。
+pub fn validate_asset_url(raw: &str, tag_name: &str, file_name: &str) -> Result<Url, String> {
+    let parsed = validate_update_url(raw, UrlKind::Download)?;
+    let expected_path = format!("{UPDATE_DL_PATH_PREFIX}{tag_name}/{file_name}");
+    if parsed.path() != expected_path {
+        return Err(format!(
+            "更新资产 URL 与目标版本/文件名不绑定: {}（期望 {expected_path}）",
+            parsed.path()
+        ));
+    }
+    Ok(parsed)
+}
+
+/// 每一跳重定向白名单校验：
+/// - 仅允许 `https`、端口 443、无 userinfo、无 `#fragment`、无路径穿越与禁止编码；
+/// - `github.com` 仍须满足 `validate_update_url(..., UrlKind::Download)`；
+/// - GitHub 资产 CDN 域名（`GITHUB_ASSET_HOSTS`）允许携带签名 `?query`，但路径仍严禁穿越。
+pub fn validate_redirect_url(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("重定向 URL 为空".to_string());
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b == 0 || b == b'\\' || b < 0x20 || b == 0x7F)
+    {
+        return Err("重定向 URL 包含非法字符".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("重定向 URL 解析失败: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!("仅允许 HTTPS 重定向: {}", parsed.scheme()));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("重定向 URL 不允许包含认证信息".to_string());
+    }
+    if parsed.port_or_known_default() != Some(443) || parsed.port().is_some_and(|p| p != 443) {
+        return Err("重定向仅允许 443 端口".to_string());
+    }
+    if parsed.fragment().is_some() {
+        return Err("重定向 URL 不允许包含锚点".to_string());
+    }
+
+    match parsed.host_str() {
+        Some(UPDATE_HOST) => validate_update_url(trimmed, UrlKind::Download).map(|_| ()),
+        Some(host) if GITHUB_ASSET_HOSTS.contains(&host) => {
+            if let Some(after_scheme) = trimmed.strip_prefix("https://") {
+                if let Some(slash_idx) = after_scheme.find('/') {
+                    let raw_with_q = &after_scheme[slash_idx..];
+                    let raw_orig_path = raw_with_q.split('?').next().unwrap_or(raw_with_q);
+                    let lower_orig = raw_orig_path.to_ascii_lowercase();
+                    for forbidden in ["%2e", "%2f", "%5c", "%00"] {
+                        if lower_orig.contains(forbidden) {
+                            return Err("重定向路径包含禁止的编码序列".to_string());
+                        }
+                    }
+                    for seg in raw_orig_path.split('/') {
+                        if seg == ".." || seg == "." {
+                            return Err("重定向不允许路径穿越".to_string());
+                        }
+                    }
+                }
+            }
+            let raw_path = parsed.path();
+            let lower_path = raw_path.to_ascii_lowercase();
+            for forbidden in ["%2e", "%2f", "%5c", "%00"] {
+                if lower_path.contains(forbidden) {
+                    return Err("重定向路径包含禁止的编码序列".to_string());
+                }
+            }
+            let decoded = percent_decode_once(raw_path)?;
+            if decoded.contains('\0') || decoded.contains('\\') {
+                return Err("重定向解码后路径不合法".to_string());
+            }
+            if decoded.contains('%') {
+                let double_lower = decoded.to_ascii_lowercase();
+                for forbidden in ["%2e", "%2f", "%5c", "%00"] {
+                    if double_lower.contains(forbidden) {
+                        return Err("重定向包含双重编码穿越序列".to_string());
+                    }
+                }
+            }
+            for seg in decoded.split('/') {
+                if seg == ".." || seg == "." {
+                    return Err("重定向不允许路径穿越".to_string());
+                }
+            }
+            if let Some(segs) = parsed.path_segments() {
+                for seg in segs {
+                    if seg == ".." || seg == "." {
+                        return Err("重定向不允许路径穿越".to_string());
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "重定向主机不在白名单内: {}",
+            other.unwrap_or("<none>")
+        )),
+    }
 }
 
 fn validate_asset_name(name: &str) -> Result<(), String> {
@@ -722,13 +834,21 @@ pub fn select_update_asset(
     manifest: &LatestManifest,
     dir_writable: bool,
 ) -> Result<(UpdateInstallStrategy, ManifestAsset, String, String), String> {
+    let tag_name = manifest.tag_name.trim();
+    if tag_name.is_empty() {
+        return Err("发布清单缺少 tag_name".to_string());
+    }
     let checksums = manifest
         .assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(SHA256SUMS_NAME))
         .ok_or_else(|| "发布清单缺少 SHA256SUMS.txt 校验文件，已拒绝更新".to_string())?;
     validate_asset_name(&checksums.name)?;
-    validate_update_url(&checksums.browser_download_url, UrlKind::Download)?;
+    validate_asset_url(
+        &checksums.browser_download_url,
+        tag_name,
+        checksums.name.trim(),
+    )?;
 
     let bare_exe = manifest.assets.iter().find(|a| {
         let lower = a.name.trim().to_ascii_lowercase();
@@ -745,7 +865,7 @@ pub fn select_update_asset(
     if dir_writable {
         if let Some(asset) = bare_exe {
             validate_asset_name(&asset.name)?;
-            validate_update_url(&asset.browser_download_url, UrlKind::Download)?;
+            validate_asset_url(&asset.browser_download_url, tag_name, asset.name.trim())?;
             return Ok((
                 UpdateInstallStrategy::HotReplace,
                 asset.clone(),
@@ -757,7 +877,7 @@ pub fn select_update_asset(
 
     if let Some(asset) = setup_exe {
         validate_asset_name(&asset.name)?;
-        validate_update_url(&asset.browser_download_url, UrlKind::Download)?;
+        validate_asset_url(&asset.browser_download_url, tag_name, asset.name.trim())?;
         let notice = if !dir_writable {
             "当前安装目录不可写，将下载安装包并引导覆盖升级。".to_string()
         } else {
@@ -802,7 +922,7 @@ fn build_http_client(
             return attempt.error("更新下载重定向次数过多");
         }
         let target = attempt.url().as_str();
-        if let Err(err) = validate_update_url(target, UrlKind::Download) {
+        if let Err(err) = validate_redirect_url(target) {
             return attempt.error(format!("已拦截不安全的更新重定向: {err}"));
         }
         attempt.follow()
@@ -822,12 +942,29 @@ fn build_http_client(
 }
 
 fn format_network_error(prefix: &str, err: &reqwest::Error) -> String {
-    if err.is_timeout() {
-        format!("{prefix}: 网络响应超时（请检查网络后重试）")
-    } else if err.is_connect() {
-        format!("{prefix}: 无法连接到更新服务器")
+    let mut chain = Vec::new();
+    let mut cur: Option<&dyn StdError> = err.source();
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if !s.is_empty() && chain.last().map(|p| p != &s).unwrap_or(true) {
+            chain.push(s);
+        }
+        if chain.len() >= 4 {
+            break;
+        }
+        cur = src.source();
+    }
+    let detail = if chain.is_empty() {
+        err.to_string()
     } else {
-        format!("{prefix}: {err}")
+        format!("{err} -> {}", chain.join(" -> "))
+    };
+    if err.is_timeout() {
+        format!("{prefix}: 网络响应超时（请检查网络或系统代理后重试）: {detail}")
+    } else if err.is_connect() {
+        format!("{prefix}: 无法连接到更新服务器: {detail}")
+    } else {
+        format!("{prefix}: {detail}")
     }
 }
 
@@ -1079,8 +1216,16 @@ pub async fn download_and_install_update(app: &AppHandle) -> Result<UpdateApplyR
         ));
     }
     validate_asset_name(&pending.asset.name)?;
-    let download_url = validate_update_url(&pending.asset.browser_download_url, UrlKind::Download)?;
-    let checksums_url = validate_update_url(&pending.checksums_url, UrlKind::Download)?;
+    let download_url = validate_asset_url(
+        &pending.asset.browser_download_url,
+        &pending.target_tag,
+        pending.asset.name.trim(),
+    )?;
+    let checksums_url = validate_asset_url(
+        &pending.checksums_url,
+        &pending.target_tag,
+        SHA256SUMS_NAME,
+    )?;
 
     // 若已存在之前通过校验的暂存包且复核 SHA-256 一致，跳过下载直接安装重启
     let mut verified_path: Option<PathBuf> = None;
@@ -1744,36 +1889,79 @@ mod tests {
     fn url_whitelist_accepts_valid_and_blocks_unsafe() {
         assert!(validate_update_url(UPDATE_LATEST_URL, UrlKind::Download).is_ok());
         assert!(validate_update_url(
-            "https://git.askzhao.site:443/dl/personal/apps-assistant/v0.2.0/apps-assistant.exe",
+            "https://github.com:443/qianxiaer/apps-assistant/releases/download/v0.2.2/apps-assistant.exe",
             UrlKind::Download
         )
         .is_ok());
         assert!(validate_update_url(
-            "https://git.askzhao.site/personal/apps-assistant/releases/tag/v0.2.0",
+            "https://github.com/qianxiaer/apps-assistant/releases/tag/v0.2.2",
             UrlKind::ReleasePage
         )
         .is_ok());
 
         for bad in [
             "",
-            "http://git.askzhao.site/dl/personal/apps-assistant/latest.json",
-            "https://evil.example/dl/personal/apps-assistant/latest.json",
-            "https://git.askzhao.site:8443/dl/personal/apps-assistant/latest.json",
-            "https://user:pass@git.askzhao.site/dl/personal/apps-assistant/latest.json",
-            "https://git.askzhao.site/dl/other/repo/latest.json",
-            "https://git.askzhao.site/personal/apps-assistant/releases/tag/v0.2.0",
-            "https://git.askzhao.site/dl/personal/apps-assistant/../other/app.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/./v0.2.0/app.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/%2e%2e/other/app.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/%252e%252e/other/app.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/v0.2.0%2fapp.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/v0.2.0\\app.exe",
-            "https://git.askzhao.site/dl/personal/apps-assistant/latest.json?token=abc",
-            "https://git.askzhao.site/dl/personal/apps-assistant/latest.json#frag",
+            "http://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json",
+            "https://evil.example/qianxiaer/apps-assistant/releases/latest/download/latest.json",
+            "https://github.com:8443/qianxiaer/apps-assistant/releases/latest/download/latest.json",
+            "https://user:pass@github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json",
+            "https://github.com/other/repo/releases/latest/download/latest.json",
+            "https://github.com/qianxiaer/apps-assistant/releases/tag/v0.2.2",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/../other/app.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/./v0.2.2/app.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/%2e%2e/other/app.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/%252e%252e/other/app.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2%2fapp.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2\\app.exe",
+            "https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json?token=abc",
+            "https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json#frag",
         ] {
             assert!(
                 validate_update_url(bad, UrlKind::Download).is_err(),
                 "expected reject for {bad}"
+            );
+        }
+
+        // 资产 URL 必须精确绑定当前 Tag 与文件名，拒绝跨版拼包
+        assert!(validate_asset_url(
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2/apps-assistant.exe",
+            "v0.2.2",
+            "apps-assistant.exe"
+        )
+        .is_ok());
+        assert!(validate_asset_url(
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.1/apps-assistant.exe",
+            "v0.2.2",
+            "apps-assistant.exe"
+        )
+        .is_err());
+
+        // 重定向跳允许 github.com 下载入口与 GitHub 官方资产 CDN 域名（允许带签名 query）
+        assert!(validate_redirect_url(
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2/apps-assistant.exe"
+        )
+        .is_ok());
+        assert!(validate_redirect_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123/apps-assistant.exe?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+        )
+        .is_ok());
+        assert!(validate_redirect_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123/apps-assistant.exe?sp=r&sig=abc"
+        )
+        .is_ok());
+
+        for bad_redir in [
+            "https://evil.example/payload.exe",
+            "http://objects.githubusercontent.com/a/b.exe?sig=1",
+            "https://objects.githubusercontent.com:8443/a/b.exe?sig=1",
+            "https://objects.githubusercontent.com/a/b.exe?sig=1#frag",
+            "https://objects.githubusercontent.com/a/../b.exe?sig=1",
+            "https://objects.githubusercontent.com/a/%2e%2e/b.exe?sig=1",
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2/apps-assistant.exe?x=1",
+        ] {
+            assert!(
+                validate_redirect_url(bad_redir).is_err(),
+                "expected redirect reject for {bad_redir}"
             );
         }
     }
@@ -1840,16 +2028,16 @@ mod tests {
 
     #[test]
     fn asset_selection_prefers_hot_replace_and_falls_back() {
-        let base = "https://git.askzhao.site/dl/personal/apps-assistant/v0.2.0";
+        let base = "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.2";
         let manifest = LatestManifest {
-            tag_name: "v0.2.0".to_string(),
-            name: "Apps Assistant v0.2.0".to_string(),
+            tag_name: "v0.2.2".to_string(),
+            name: "Apps Assistant v0.2.2".to_string(),
             body: "notes".to_string(),
-            html_url: "https://git.askzhao.site/personal/apps-assistant/releases/tag/v0.2.0"
+            html_url: "https://github.com/qianxiaer/apps-assistant/releases/tag/v0.2.2"
                 .to_string(),
             draft: false,
             prerelease: false,
-            published_at: "2026-12-28T00:00:00Z".to_string(),
+            published_at: "2026-12-30T00:00:00Z".to_string(),
             assets: vec![
                 ManifestAsset {
                     name: "apps-assistant.exe".to_string(),
@@ -1858,11 +2046,11 @@ mod tests {
                     browser_download_url: format!("{base}/apps-assistant.exe"),
                 },
                 ManifestAsset {
-                    name: "Apps-Assistant-v0.2.0-windows-x64-setup.exe".to_string(),
+                    name: "Apps-Assistant-v0.2.2-windows-x64-setup.exe".to_string(),
                     size: 200,
                     sha256: "b".repeat(64),
                     browser_download_url: format!(
-                        "{base}/Apps-Assistant-v0.2.0-windows-x64-setup.exe"
+                        "{base}/Apps-Assistant-v0.2.2-windows-x64-setup.exe"
                     ),
                 },
                 ManifestAsset {
@@ -1880,12 +2068,18 @@ mod tests {
 
         let (strategy, asset, _, notice) = select_update_asset(&manifest, false).unwrap();
         assert_eq!(strategy, UpdateInstallStrategy::Installer);
-        assert_eq!(asset.name, "Apps-Assistant-v0.2.0-windows-x64-setup.exe");
+        assert_eq!(asset.name, "Apps-Assistant-v0.2.2-windows-x64-setup.exe");
         assert!(notice.contains("不可写"));
 
         let mut no_sums = manifest.clone();
         no_sums.assets.retain(|a| a.name != "SHA256SUMS.txt");
         assert!(select_update_asset(&no_sums, true).is_err());
+
+        let mut cross_tag = manifest.clone();
+        cross_tag.assets[0].browser_download_url =
+            "https://github.com/qianxiaer/apps-assistant/releases/download/v0.2.1/apps-assistant.exe"
+                .to_string();
+        assert!(select_update_asset(&cross_tag, true).is_err());
     }
 
     #[test]

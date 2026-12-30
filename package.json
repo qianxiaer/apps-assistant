@@ -13,6 +13,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "gen-icons": "node scripts/gen-icons.mjs",
     "release": "powershell -ExecutionPolicy Bypass -File scripts/tag-release.ps1"
   },
   "dependencies": {

@@ -40,10 +40,10 @@ url = "2"
 futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "system-proxy", "http2"] }
 
 [target.'cfg(not(windows))'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "system-proxy", "http2"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

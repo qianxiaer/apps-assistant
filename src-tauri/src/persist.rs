@@ -66,22 +66,26 @@ fn corrupt_backup_names(dir: &Path, file_name: &str) -> Vec<PathBuf> {
     out
 }
 
-fn prune_corrupt_backups(path: &Path, keep: usize) {
+fn prune_corrupt_backups(path: &Path, keep: usize, protect: &Path) {
     let Some(dir) = path.parent() else { return };
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "data.json".to_string());
-    let backups = corrupt_backup_names(dir, &file_name);
-    if backups.len() > keep {
-        for old in &backups[..backups.len() - keep] {
+    let old_keep = keep.saturating_sub(1);
+    let others: Vec<PathBuf> = corrupt_backup_names(dir, &file_name)
+        .into_iter()
+        .filter(|p| p != protect)
+        .collect();
+    if others.len() > old_keep {
+        for old in &others[..others.len() - old_keep] {
             let _ = fs::remove_file(old);
         }
     }
 }
 
 /// 把损坏文件复制为 `<原名>.bak`（已存在则加时间戳后缀），返回备份路径。
-/// 备份后按 MAX_CORRUPT_BACKUPS 限份，删最旧的。
+/// 备份后按 MAX_CORRUPT_BACKUPS 限份，删最旧的（且保护本次刚创建的备份）。
 pub fn backup_corrupt_file(path: &Path) -> Result<PathBuf, String> {
     let file_name = path
         .file_name()
@@ -99,9 +103,12 @@ pub fn backup_corrupt_file(path: &Path) -> Result<PathBuf, String> {
             ));
         }
     }
-    fs::copy(path, &bak)
+    // 读后写入新文件，避免 Windows CopyFileEx 保留原文件旧 LastWriteTime 影响排序
+    let data = fs::read(path)
+        .map_err(|e| format!("读取损坏文件 {} 失败: {e}", path.display()))?;
+    fs::write(&bak, &data)
         .map_err(|e| format!("备份损坏文件 {} 失败: {e}", path.display()))?;
-    prune_corrupt_backups(path, MAX_CORRUPT_BACKUPS);
+    prune_corrupt_backups(path, MAX_CORRUPT_BACKUPS, &bak);
     Ok(bak)
 }
 

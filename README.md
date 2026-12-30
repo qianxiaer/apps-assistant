@@ -19,7 +19,7 @@
   - 文件/目录默认安全移入 `%LOCALAPPDATA%\AppsAssistant\quarantine\`，支持**一键还原**或手动清空释放空间
 - **垃圾/缓存清理**（合并自 dev-disk-cleaner）：构建产物、客户端更新器残留、Temp、包管理器与 IDE 缓存、Downloads 安装残留；进程占用与白名单自动保护，风险分级，清理前逐项核对精确路径，支持回收站/永久删除两种模式、清理历史、磁盘体检与清理设置。
 - **批量卸载队列**：多选软件顺序执行静默/标准卸载，并支持完成后逐项扫描残留。
-- **免令牌检查更新与一键重启升级**：启动时静默检查 `https://git.askzhao.site/dl/personal/apps-assistant/latest.json`（只升不降 + URL 白名单 + `SHA256SUMS.txt` + PE 头/`VS_FIXEDFILEINFO` 版本强校验），优先裸 `apps-assistant.exe` 原地热替换并 `--wait-pid` 自动重启；安装目录不可写时自动回退 NSIS 安装包升级。
+- **免令牌检查更新与一键重启升级**：启动时静默检查 `https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json`（只升不降 + URL/重定向白名单 + `SHA256SUMS.txt` + PE 头/`VS_FIXEDFILEINFO` 版本强校验），优先裸 `apps-assistant.exe` 原地热替换并 `--wait-pid` 自动重启；安装目录不可写时自动回退 NSIS 安装包升级。
 
 ## 开发与构建
 
@@ -39,6 +39,9 @@ cargo test
 # 开发模式启动桌面窗口
 npm run tauri dev
 
+# 生成应用图标（src-tauri/icons/*）
+npm run gen-icons
+
 # 构建发布版可执行文件（--no-bundle 只出 exe、不打安装包；
 # 产物在 src-tauri/target/release/apps-assistant.exe，请勿单独使用 cargo build --release）
 npm run tauri build -- --no-bundle
@@ -47,42 +50,36 @@ npm run tauri build -- --no-bundle
 npm run tauri build -- --bundles nsis
 ```
 
-## Gitea 服务器自动构建、静态分发与一键发版
+## GitHub Actions 自动构建、Release 发版与一键打标
 
-仓库已接入自建 Gitea 服务器（`host-mode act_runner`，标签 `ubuntu-latest`，`XWIN_CACHE_DIR` 复用宿主机预配缓存，不依赖 `github.com` 远程 Action）：
+仓库已接入 GitHub Actions（`windows-latest` 原生编译打包）：
 
-- **CI 校验**（`.gitea/workflows/ci.yml`）：推送 `main` 或发起 PR 自动执行 `frontend-check`（`npm ci && npm run build`）与 `rust-check`（`CARGO_TARGET_DIR` 与 Release 隔离，`cargo xwin check --tests --locked`）。
-- **Release 自动发布**（`.gitea/workflows/release.yml`）：推送 `v*` 标签或在 Gitea 页面手动触发 `workflow_dispatch`（指定已有 `tag` 幂等重跑），先校验 Tag 格式与三处版本号一致，再交叉编译并将以下产物集中到 `release-out/`（含 PE 头与 `VS_FIXEDFILEINFO` 版本资源校验）：
+- **CI 校验**（`.github/workflows/ci.yml`）：推送 `main` 或发起 PR 自动执行 `frontend`（`npm ci && npm run build`）与 `rust`（`cargo check --tests --locked` + `cargo test --locked`）。
+- **Release 自动发布**（`.github/workflows/release.yml`）：推送 `v*` 标签或手动触发 `workflow_dispatch`（指定不低于现有最高 Release 的 `tag`），自动完成防降级守卫、三处版本号一致性核验、`cargo test` 门禁、`npx tauri build --bundles nsis` 原生构建、PE 头与 `VS_FIXEDFILEINFO` 版本强校验，并生成以下 5 份资产以 `draft -> 校验 -> 转正式 latest` 原子发布到 GitHub Release：
   - `apps-assistant.exe`（Windows x64 裸可执行文件，供客户端热替换）
   - `Apps-Assistant-<tag>-windows-x64-setup.exe`（NSIS 安装包）
   - `Apps-Assistant-<tag>-windows-x64-portable.zip`（免安装绿色包）
-  - `SHA256SUMS.txt`（SHA-256 校验文件，不含自身）
-  发布说明自动从 `CHANGELOG.md` 提取对应 `## vX.Y.Z` 章节。构建完成后幂等创建/更新 Gitea Release，并调用 `/usr/local/bin/gitea-publish-public-release --keep 5` 同步至免令牌只读静态分发目录 `https://git.askzhao.site/dl/personal/apps-assistant/`，最后匿名验证 `latest.json` 及全部资产 HTTP 200。
+  - `SHA256SUMS.txt`（SHA-256 校验文件）
+  - `latest.json`（免令牌更新清单）
+  发布说明自动从 `CHANGELOG.md` 提取对应 `## vX.Y.Z` 章节。发布后流程会自动匿名拉取 `latest.json` 并实测下载校验资产大小与 SHA-256。
 
 ### 本地一键发版（本机不编译）
 
 ```powershell
-# 1. 先在 CHANGELOG.md 添加 ## v0.2.0 章节并提交到 main
+# 1. 先在 CHANGELOG.md 添加 ## v0.2.2 章节并提交到 main
 # 2. 演练检查（不改文件、不提交、不推送）
-.\scripts\tag-release.ps1 -Version 0.2.0 -DryRun
+.\scripts\tag-release.ps1 -Version 0.2.2 -DryRun
 
-# 3. 正式同步版本号（含锁文件，UTF-8 无 BOM）、提交、打 Annotated Tag 并推送触发服务器自动发版
-.\scripts\tag-release.ps1 -Version 0.2.0
+# 3. 正式同步版本号（含锁文件，UTF-8 无 BOM）、提交、打 Annotated Tag 并推送触发云端自动发版
+.\scripts\tag-release.ps1 -Version 0.2.2
 
 # 也支持 npm 快捷命令或 -NoPush 仅本地提交打标
-npm run release -- -Version 0.2.0 -NoPush
+npm run release -- -Version 0.2.2 -NoPush
 ```
 
 ### 客户端更新源与安全校验
 
-- 更新清单固定为免令牌 HTTPS 地址：`https://git.askzhao.site/dl/personal/apps-assistant/latest.json`
-- URL 白名单仅允许 `https://git.askzhao.site:443/dl/personal/apps-assistant/`（含每一跳重定向校验），无 userinfo、禁止 `..` 路径穿越
+- 更新清单固定为免令牌 HTTPS 地址：`https://github.com/qianxiaer/apps-assistant/releases/latest/download/latest.json`
+- 初始/资产 URL 白名单仅允许 `https://github.com:443/qianxiaer/apps-assistant/releases/...`，且每个资产链接精确绑定当前 `tag_name` 与文件名（无 userinfo、`?query`、`#fragment` 及路径穿越）
+- 每一跳重定向白名单仅放行 `github.com` 下载前缀及 GitHub 官方发布资产 CDN（`release-assets.githubusercontent.com`、`objects.githubusercontent.com`、`github-releases.githubusercontent.com`）
 - 严格按 SemVer 只升不降；强制核对 `SHA256SUMS.txt` 与 Windows PE / `VS_FIXEDFILEINFO` 版本资源通过后才执行替换或拉起安装程序
-
-## 迁移说明（2026-12-28）
-
-本仓库由自建 Gitea 迁移至 GitHub，仅迁移了文本文件快照：
-
-- **二进制图标待补**：`src-tauri/icons/` 下图标尚未迁移，补齐前 Tauri 打包会因缺图标失败。
-- **CI / 发版仍在 Gitea**：`.gitea/workflows` 在 GitHub 上不生效，自动发版与客户端更新源（`git.askzhao.site`）尚未切换，迁移完成前请勿停用 Gitea 侧链路。
-- 原 git 历史保留在 Gitea 备份中。

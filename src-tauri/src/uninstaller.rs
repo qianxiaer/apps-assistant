@@ -2214,7 +2214,7 @@ mod tests {
         assert!(exe2.to_lowercase().ends_with(r"\system32\cmd.exe"));
         assert_eq!(args2, vec!["/C", r"C:\Apps\Demo\remove.cmd", "/S"]);
 
-        // .msi 文件转 msiexec /X，quiet 时加 /qn /norestart
+        // .msi 文件转 msiexec /X：已自带 /quiet 时不重复追加 /qn；无静默参数时补齐 /qn /norestart
         let (exe3, args3) = parse_uninstall_command(
             r"C:\Program Files\Demo\setup.msi /quiet",
             false,
@@ -2224,7 +2224,19 @@ mod tests {
         assert!(exe3.to_lowercase().ends_with(r"\system32\msiexec.exe"));
         assert_eq!(
             args3,
-            vec!["/X", r"C:\Program Files\Demo\setup.msi", "/quiet", "/qn", "/norestart"]
+            vec!["/X", r"C:\Program Files\Demo\setup.msi", "/quiet", "/norestart"]
+        );
+
+        let (exe4, args4) = parse_uninstall_command(
+            r"C:\Program Files\Demo\setup.msi",
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(exe4.to_lowercase().ends_with(r"\system32\msiexec.exe"));
+        assert_eq!(
+            args4,
+            vec!["/X", r"C:\Program Files\Demo\setup.msi", "/qn", "/norestart"]
         );
     }
 
