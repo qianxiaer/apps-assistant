@@ -1,6 +1,6 @@
 [package]
 name = "apps-assistant"
-version = "0.2.1"
+version = "0.2.2"
 description = "Windows 软件管理、安全强删与深度残留清理助手"
 authors = ["local"]
 edition = "2021"
